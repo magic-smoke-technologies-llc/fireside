@@ -285,7 +285,12 @@ class BillingRoutes:
                     qty = max(1, int(it.get("quantity") or 1))
                 except (TypeError, ValueError):
                     return 400, {"error": "bad cart quantity"}
-                clean.append({"plan": pid, "quantity": qty})
+                item = {"plan": pid, "quantity": qty}
+                cycle = str(it.get("interval") or it.get("cycle")
+                            or "").strip().lower()
+                if cycle in ("month", "year"):
+                    item["interval"] = cycle
+                clean.append(item)
             meta["items"] = clean
             if not plan:
                 plan = clean[0]["plan"]
