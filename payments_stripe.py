@@ -515,7 +515,7 @@ class StripeProvider:
         return {"ok": True,
                 "status": j.get("status", ""),
                 "cancel_at_period_end": bool(j.get("cancel_at_period_end")),
-                "current_period_end": int(j.get("current_period_end") or 0)}
+                "current_period_end": _period_end(j)}
 
     def portal(self, customer, return_url=""):
         """A Stripe-hosted page where a buyer changes their own card or cancels.
