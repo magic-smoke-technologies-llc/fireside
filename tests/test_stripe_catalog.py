@@ -10,6 +10,7 @@ checks the provider against it, both cycles, with a positive control that proves
 the check can fail.
 """
 
+import json
 import unittest
 
 import payments_stripe as ps
@@ -95,6 +96,69 @@ class TestStripeLadderMatchesThePriceList(unittest.TestCase):
         body = post.calls[-1][1]
         self.assertEqual(body["line_items[0][price_data][unit_amount]"], "24000")
         self.assertEqual(body["line_items[0][price_data][recurring][interval]"], "year")
+
+
+class _Transport:
+    """A fake Stripe transport with both the POST and the GET side."""
+
+    def __init__(self, session, subscription=None):
+        self.session = session
+        self.subscription = subscription or {}
+        self.gets = []
+        self.posts = []
+
+    def __call__(self, url, data=None, auth=None, timeout=None):
+        self.posts.append((url, dict(data or {})))
+        return ps._Response(200, '{"id": "cs_1", "url": "https://pay/x"}')
+
+    def get(self, url, params=None, auth=None, timeout=None):
+        self.gets.append(url)
+        if "/v1/subscriptions/" in url:
+            return ps._Response(200, json.dumps(self.subscription))
+        return ps._Response(200, json.dumps(self.session))
+
+
+def _paid_session(**sub):
+    base = {"id": "cs_test_1", "status": "complete", "payment_status": "paid",
+            "metadata": {"plan": "platform", "user": "local:u1", "quantity": "1"},
+            "customer": "cus_1"}
+    base.update(sub)
+    return base
+
+
+class TestThePaidPeriod(unittest.TestCase):
+    """The paid period has to be stored, or access never lapses.
+
+    Stripe moved current_period_end onto subscription items; a session read the
+    old way stored 0 and billing.active() treats 0 as never lapsed.
+    """
+
+    def test_period_comes_from_the_item_when_the_subscription_is_expanded(self):
+        sub = {"id": "sub_1", "status": "active",
+               "items": {"data": [{"current_period_end": 1827941245}]}}
+        t = _Transport(_paid_session(subscription=sub))
+        p = ps.StripeProvider("sk_test_x", post=t, plans=ps.default_plans())
+        out = p.confirm("cs_test_1")
+        self.assertTrue(out.ok, out.detail)
+        self.assertEqual(out.current_period_end, 1827941245)
+        self.assertEqual(out.subscription_id, "sub_1")
+
+    def test_period_is_fetched_when_the_session_names_only_the_id(self):
+        sub = {"id": "sub_9", "status": "active",
+               "items": {"data": [{"current_period_end": 1800000000}]}}
+        t = _Transport(_paid_session(subscription="sub_9"), subscription=sub)
+        p = ps.StripeProvider("sk_test_x", post=t, plans=ps.default_plans())
+        out = p.confirm("cs_test_1")
+        self.assertTrue(out.ok, out.detail)
+        self.assertEqual(out.current_period_end, 1800000000)
+        self.assertTrue(any("/v1/subscriptions/sub_9" in u for u in t.gets))
+
+    def test_a_lifecycle_event_reads_the_item_too(self):
+        p = ps.StripeProvider("sk_test_x", plans=ps.default_plans())
+        st = p.subscription_state({"type": "customer.subscription.updated", "data": {
+            "object": {"id": "sub_2", "status": "active",
+                       "items": {"data": [{"current_period_end": 1790000000}]}}}})
+        self.assertEqual(st["current_period_end"], 1790000000)
 
 
 if __name__ == "__main__":

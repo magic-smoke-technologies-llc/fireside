@@ -153,6 +153,26 @@ def default_plans():
 DEFAULT_PLANS = default_plans()
 
 
+def _period_end(sub):
+    """The end of the paid period, wherever this API version keeps it.
+
+    Stripe moved `current_period_end` from the subscription object onto each
+    subscription item (2025-03-31). Reading only the old field stored 0, and a
+    stored 0 is not "no date": billing.active() treats it as never lapsed, so a
+    failed card would keep the paid tier forever. A real test-mode subscription
+    on 2026-12-04 was stored with current_period_end=0 while Stripe held
+    1827941245 on the item.
+    """
+    if not isinstance(sub, dict):
+        return 0
+    end = int(sub.get("current_period_end") or 0)
+    if end:
+        return end
+    ends = [int((it or {}).get("current_period_end") or 0)
+            for it in ((sub.get("items") or {}).get("data") or [])]
+    return max(ends) if ends else 0
+
+
 class StripeProvider:
     id = "stripe"
 
@@ -543,7 +563,7 @@ class StripeProvider:
         if typ.startswith("customer.subscription."):
             sid = obj.get("id", "") or ""
             status = obj.get("status", "") or ""
-            period_end = int(obj.get("current_period_end") or 0)
+            period_end = _period_end(obj)
             if isinstance(customer, dict):
                 customer = customer.get("id", "") or ""
         elif typ in ("invoice.paid", "invoice.payment_failed",
@@ -627,10 +647,19 @@ class StripeProvider:
         sub = j.get("subscription") or {}
         if isinstance(sub, str) or not sub:
             sub = {}
-        period_end = int(sub.get("current_period_end") or 0)
+        period_end = _period_end(sub)
         subscription_id = sub.get("id", "") or ""
         if isinstance(j.get("subscription"), str):
             subscription_id = j.get("subscription", "")
+        # The session may name the subscription without expanding it, and the
+        # period is not on the session. One read of the subscription fills it.
+        if not period_end and subscription_id:
+            try:
+                r2 = self._get("/v1/subscriptions/" + subscription_id)
+                if r2.status_code == 200:
+                    period_end = _period_end(r2.json())
+            except (ValueError, OSError):
+                pass
         status = sub.get("status") or ("complete" if complete else j.get("status", ""))
         if not complete:
             return Subscription(False, user=user, plan=plan, status=j.get("status", ""),
