@@ -103,15 +103,25 @@ for the endpoint registered at `/webhook/stripe` in the Stripe dashboard. With
 no key, or no webhook secret, purchases refuse and the webhook refuses; the
 honest default is off.
 
+Stripe's ladder is not written in the provider: `payments_stripe.default_plans()`
+reads `LIST_PRICE_CENTS` above and emits both cycles of every rung, month first,
+plus the storage block. A provider with its own price table is a second
+authority, and the one time the two disagreed a reader was shown $5 and asked
+for $3 (2026-11-13). `tests/test_stripe_catalog.py` compares the provider's table
+against `LIST_PRICE_CENTS` and proves the comparison can fail.
+
 ## The plan model (2026-10-21)
 
-Two tiers and one add-on, named in `host/quota.py` and priced by the provider:
+Three paid rungs and one add-on, named in `host/quota.py` and priced by the
+provider from `LIST_PRICE_CENTS`:
 
-| plan | included | price |
-|------|----------|-------|
-| free | 500 MB | none; the sign-up default |
-| platform | 2 GB | provider's monthly price |
-| storage | +5 GB per block | provider's monthly price per block |
+| plan | included | monthly | a year |
+|------|----------|---------|--------|
+| free | 500 MB | none; the sign-up default | - |
+| Reader (`platform`) | 2 GB | $5 | $36 |
+| Listener | 5 GB | $10 | $96 |
+| Studio | 10 GB | $22 | $240 |
+| storage | +5 GB per block | provider's price per block | - |
 
 An account on **free** is put there when its user row is first created
 (`auth._start_on_free_tier`). An account with **no plan row at all** (created

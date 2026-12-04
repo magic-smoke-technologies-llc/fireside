@@ -31,6 +31,8 @@ import urllib.parse
 import urllib.request
 
 from host.payments import Checkout, Plan, Purchase, Receipt, Subscription
+from host import plans as host_plans
+from host import quota
 
 STRIPE_API = os.environ.get("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/")
 
@@ -113,19 +115,62 @@ def _http_get(url, params=None, auth=None, timeout=None):
     except urllib.error.HTTPError as e:
         return _Response(e.code, e.read().decode())
 
-# The plans this provider can sell. The provider is the sole authority on price.
-# The platform tier is the recurring one; character capacity is not a plan - it is
-# bought one-shot through charge(). The storage add-on is the second recurring
-# plan: a monthly block you buy N of, which the host records as an add-on rather
-# than a tier. Its byte size lives in host/quota.py (STORAGE_BLOCK_BYTES).
-DEFAULT_PLANS = [
-    Plan(id="platform", label="fireside platform", amount_cents=300,
-         currency="usd", interval="month",
-         description="Server, updates, and 2GB storage. The platform only."),
-    Plan(id="storage", label="fireside storage +5 GB", amount_cents=200,
-         currency="usd", interval="month",
-         description="Add 5 GB of storage, monthly. Buy as many blocks as you need."),
-]
+# The plans this provider can sell, built from the host's published price list
+# instead of kept here. This file used to carry October's catalog - one $3 tier
+# and a $2 storage block - while host/plans.py had moved to Reader $5, Listener
+# $10, Studio $22, or $36/$96/$240 a year. Two price tables are two authorities,
+# and the last time this pair disagreed a reader saw $5 and the card was asked
+# for $3 (2026-11-13). So the ladder lives in host/plans.py and this module only
+# adds the provider's Price ids and the cycle each id is for.
+#
+# Two cycles per rung, month first: host/plans.catalog() prints one number per
+# tier and takes the first match by id, so month has to come first or the page
+# would print the annual price as the monthly one. The storage block is the
+# second recurring plan: a monthly block you buy N of, recorded as an add-on.
+STORAGE_ADDON = quota.STORAGE_ADDON
+STORAGE_BLOCK_GB = int(round(quota.STORAGE_BLOCK_BYTES / 1000 ** 3))
+STORAGE_BLOCK_CENTS = 200          # $2.00 a block, the price Paddle sells at
+
+
+def default_plans():
+    """What the ladder costs, from host/plans.py, month then year per rung."""
+    out = []
+    for tier, (month_cents, year_cents) in host_plans.LIST_PRICE_CENTS.items():
+        label, description = host_plans.TIER_META.get(tier, (tier, ""))
+        for interval, cents in (("month", month_cents), ("year", year_cents)):
+            out.append(Plan(id=tier, label=label, amount_cents=int(cents),
+                            currency="usd", interval=interval,
+                            description=description))
+    out.append(Plan(id=STORAGE_ADDON,
+                    label="fireside storage +%d GB" % STORAGE_BLOCK_GB,
+                    amount_cents=STORAGE_BLOCK_CENTS, currency="usd",
+                    interval="month",
+                    description=("Add %d GB of storage, monthly. Buy as many "
+                                 "blocks as you need." % STORAGE_BLOCK_GB)))
+    return out
+
+
+DEFAULT_PLANS = default_plans()
+
+
+def _period_end(sub):
+    """The end of the paid period, wherever this API version keeps it.
+
+    Stripe moved `current_period_end` from the subscription object onto each
+    subscription item (2025-03-31). Reading only the old field stored 0, and a
+    stored 0 is not "no date": billing.active() treats it as never lapsed, so a
+    failed card would keep the paid tier forever. A real test-mode subscription
+    on 2026-12-04 was stored with current_period_end=0 while Stripe held
+    1827941245 on the item.
+    """
+    if not isinstance(sub, dict):
+        return 0
+    end = int(sub.get("current_period_end") or 0)
+    if end:
+        return end
+    ends = [int((it or {}).get("current_period_end") or 0)
+            for it in ((sub.get("items") or {}).get("data") or [])]
+    return max(ends) if ends else 0
 
 
 class StripeProvider:
@@ -241,11 +286,24 @@ class StripeProvider:
     def plans(self):
         return list(self._plans)
 
-    def _plan(self, plan_id):
-        for p in self._plans:
-            if p.id == plan_id:
+    def _plan(self, plan_id, interval=None):
+        """The plan to sell for `plan_id`, at `interval` when one is named.
+
+        A rung is sold monthly and yearly under the same id, so an id alone is
+        ambiguous. With no interval the monthly price is the default, because
+        that is the figure the page prints; a named interval this provider does
+        not hold refuses rather than quietly charging the other cycle.
+        """
+        matches = [p for p in self._plans if p.id == plan_id]
+        if interval:
+            for p in matches:
+                if p.interval == interval:
+                    return p
+            return None
+        for p in matches:
+            if p.interval == "month":
                 return p
-        return None
+        return matches[0] if matches else None
 
     def checkout(self, plan_id, meta=None, idem=""):
         """Create a Stripe-hosted Checkout Session, return its URL.
@@ -260,9 +318,11 @@ class StripeProvider:
         items = meta.get("items") or None
         if items:
             return self._checkout_items(items, meta, idem=idem)
-        plan = self._plan(plan_id)
+        interval = str(meta.get("interval") or meta.get("cycle") or "").strip().lower()
+        plan = self._plan(plan_id, interval or None)
         if plan is None:
-            return Checkout(False, detail="unknown plan %r" % plan_id)
+            return Checkout(False, detail="unknown plan %r at %s"
+                            % (plan_id, interval or "any cycle"))
         try:
             quantity = max(1, int(meta.get("quantity") or 1))
         except (TypeError, ValueError):
@@ -278,6 +338,7 @@ class StripeProvider:
             "metadata[user]": str(meta.get("user", "")),
             "metadata[plan]": plan.id,
             "metadata[quantity]": str(quantity),
+            "metadata[interval]": plan.interval or "",
         }
         _line(data, 0, plan, quantity)
         if success_url:
@@ -295,7 +356,9 @@ class StripeProvider:
         out = []
         for it in items:
             pid = (it or {}).get("plan") or ""
-            plan = self._plan(pid)
+            cycle = str((it or {}).get("interval") or (it or {}).get("cycle")
+                        or "").strip().lower()
+            plan = self._plan(pid, cycle or None)
             if plan is None:
                 return Checkout(False, detail="unknown plan %r" % pid)
             try:
@@ -452,7 +515,7 @@ class StripeProvider:
         return {"ok": True,
                 "status": j.get("status", ""),
                 "cancel_at_period_end": bool(j.get("cancel_at_period_end")),
-                "current_period_end": int(j.get("current_period_end") or 0)}
+                "current_period_end": _period_end(j)}
 
     def portal(self, customer, return_url=""):
         """A Stripe-hosted page where a buyer changes their own card or cancels.
@@ -500,7 +563,7 @@ class StripeProvider:
         if typ.startswith("customer.subscription."):
             sid = obj.get("id", "") or ""
             status = obj.get("status", "") or ""
-            period_end = int(obj.get("current_period_end") or 0)
+            period_end = _period_end(obj)
             if isinstance(customer, dict):
                 customer = customer.get("id", "") or ""
         elif typ in ("invoice.paid", "invoice.payment_failed",
@@ -584,10 +647,19 @@ class StripeProvider:
         sub = j.get("subscription") or {}
         if isinstance(sub, str) or not sub:
             sub = {}
-        period_end = int(sub.get("current_period_end") or 0)
+        period_end = _period_end(sub)
         subscription_id = sub.get("id", "") or ""
         if isinstance(j.get("subscription"), str):
             subscription_id = j.get("subscription", "")
+        # The session may name the subscription without expanding it, and the
+        # period is not on the session. One read of the subscription fills it.
+        if not period_end and subscription_id:
+            try:
+                r2 = self._get("/v1/subscriptions/" + subscription_id)
+                if r2.status_code == 200:
+                    period_end = _period_end(r2.json())
+            except (ValueError, OSError):
+                pass
         status = sub.get("status") or ("complete" if complete else j.get("status", ""))
         if not complete:
             return Subscription(False, user=user, plan=plan, status=j.get("status", ""),
@@ -645,52 +717,131 @@ def from_env():
     return StripeProvider(key, webhook_secret=whsec, plans=_plans_from_env())
 
 
-# The Price ids are deployment configuration, not code: one product per plan,
+# The Price ids are deployment configuration, not code: one product per rung,
 # created once in the Stripe dashboard or by create_prices(), then pinned here so
-# the catalog in the app and the catalog in Stripe cannot drift apart.
+# the catalog in the app and the catalog in Stripe cannot drift apart. The shape
+# mirrors Paddle's FIRESIDE_PADDLE_PLAN_PRICES, so one deployment can describe the
+# same ladder to either provider:
+#   FIRESIDE_STRIPE_PLAN_PRICES={"platform":{"month":"price_...","year":"price_..."},...}
+#   FIRESIDE_STRIPE_STORAGE_PRICE={"price_id":"price_...","amount_cents":200}
+PRICE_PLAN_ENV = "FIRESIDE_STRIPE_PLAN_PRICES"
+PRICE_STORAGE_ENV = "FIRESIDE_STRIPE_STORAGE_PRICE"
+# Legacy single-id names, kept so an older deployment's env still prices what it
+# can: one id per plan id, attached to the monthly cycle.
 PRICE_ENV = {"platform": "FIRESIDE_STRIPE_PRICE_PLATFORM",
              "storage": "FIRESIDE_STRIPE_PRICE_STORAGE"}
 
 
-def _plans_from_env(environ=None):
-    """The default plans, with any configured Stripe Price ids attached."""
+def _plan_price_ids(environ=None):
+    """{tier: {"month": id, "year": id}} from FIRESIDE_STRIPE_PLAN_PRICES.
+
+    A malformed value is ignored whole rather than half applied. A half table is
+    how a monthly checkout ends up charging the annual price: one cycle filled
+    in, the other silently missing.
+    """
     env = os.environ if environ is None else environ
+    ids = {}
+    raw = (env.get(PRICE_PLAN_ENV) or "").strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            for tier, cycles in data.items():
+                if not isinstance(cycles, dict):
+                    continue
+                row = {}
+                for cycle in ("month", "year"):
+                    v = cycles.get(cycle)
+                    if isinstance(v, str) and v.strip():
+                        row[cycle] = v.strip()
+                if row:
+                    ids[str(tier)] = row
+    for tier, name in PRICE_ENV.items():
+        v = (env.get(name) or "").strip()
+        if v and tier not in ids:
+            ids[tier] = {"month": v}
+    return ids
+
+
+def _storage_price_row(environ=None):
+    env = os.environ if environ is None else environ
+    row = {"price_id": "", "amount_cents": STORAGE_BLOCK_CENTS,
+           "currency": "usd", "interval": "month"}
+    raw = (env.get(PRICE_STORAGE_ENV) or "").strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            for key in ("price_id", "currency", "interval"):
+                if isinstance(data.get(key), str) and data[key].strip():
+                    row[key] = data[key].strip()
+            try:
+                row["amount_cents"] = int(data.get("amount_cents")
+                                          or row["amount_cents"])
+            except (TypeError, ValueError):
+                pass
+    return row
+
+
+def _plans_from_env(environ=None):
+    """The ladder, with any configured Stripe Price ids attached."""
+    env = os.environ if environ is None else environ
+    ids = _plan_price_ids(env)
+    storage = _storage_price_row(env)
     out = []
-    for p in DEFAULT_PLANS:
-        pid = (env.get(PRICE_ENV.get(p.id, ""), "") or "").strip()
+    for p in default_plans():
+        if p.id == STORAGE_ADDON:
+            out.append(Plan(id=p.id, label=p.label,
+                            amount_cents=storage["amount_cents"],
+                            currency=storage["currency"],
+                            interval=storage["interval"],
+                            description=p.description,
+                            price=storage["price_id"]))
+            continue
+        cycle = p.interval or "month"
         out.append(Plan(id=p.id, label=p.label, amount_cents=p.amount_cents,
                         currency=p.currency, interval=p.interval,
-                        description=p.description, price=pid))
+                        description=p.description,
+                        price=(ids.get(p.id) or {}).get(cycle, "")))
     return out
 
 
 def create_prices(provider, name_prefix="fireside"):
-    """Create the Product+Price pair for every default plan, print the ids.
+    """Create a Product per rung and a Price per cycle, print the ids.
 
     Run once per Stripe mode (a test-mode Price does not exist in live mode),
-    then put the ids in FIRESIDE_STRIPE_PRICE_*. This is a deliberate one-off:
-    the app never creates catalog objects while serving a checkout.
+    then export FIRESIDE_STRIPE_PLAN_PRICES and FIRESIDE_STRIPE_STORAGE_PRICE
+    from the output. This is a deliberate one-off: the app never creates catalog
+    objects while serving a checkout.
     """
     made = []
+    products = {}
     for p in DEFAULT_PLANS:
-        prod = provider._post(provider.api_base + "/v1/products",
-                              data={"name": p.label or p.id,
-                                    "description": p.description or ""},
-                              auth=provider._auth(), timeout=provider.timeout)
-        if prod.status_code >= 300:
-            raise RuntimeError("product failed: %s" % prod.json())
-        product_id = prod.json().get("id", "")
-        data = {"product": product_id, "currency": p.currency,
+        if p.id not in products:
+            prod = provider._post(provider.api_base + "/v1/products",
+                                  data={"name": p.label or p.id,
+                                        "description": p.description or ""},
+                                  auth=provider._auth(),
+                                  timeout=provider.timeout)
+            if prod.status_code >= 300:
+                raise RuntimeError("product failed: %s" % prod.json())
+            products[p.id] = prod.json().get("id", "")
+        data = {"product": products[p.id], "currency": p.currency,
                 "unit_amount": str(p.amount_cents),
-                "nickname": "%s_%s" % (name_prefix, p.id)}
+                "nickname": "%s_%s_%s" % (name_prefix, p.id,
+                                          p.interval or "once")}
         if p.interval:
             data["recurring[interval]"] = p.interval
         pr = provider._post(provider.api_base + "/v1/prices", data=data,
                             auth=provider._auth(), timeout=provider.timeout)
         if pr.status_code >= 300:
             raise RuntimeError("price failed: %s" % pr.json())
-        made.append({"plan": p.id, "product": product_id,
+        made.append({"plan": p.id, "interval": p.interval,
+                     "product": products[p.id],
                      "price": pr.json().get("id", ""),
-                     "amount_cents": p.amount_cents,
-                     "env": PRICE_ENV.get(p.id, "")})
+                     "amount_cents": p.amount_cents})
     return made

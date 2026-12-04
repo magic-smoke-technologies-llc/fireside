@@ -138,6 +138,19 @@ class TestStripeManagement(unittest.TestCase):
         self.assertEqual(out["current_period_end"], 2000000000)
         self.assertEqual(t.calls[0]["data"]["cancel_at_period_end"], "true")
 
+    def test_cancel_reads_the_period_from_the_item_too(self):
+        # The real answer from Stripe on 2026-12-04: cancel_at_period_end on
+        # sub_1Uj0GYFGrofxmvF00xhHjT89 came back active with no top-level
+        # current_period_end and 1827941245 on the item. The old read returned 0,
+        # and the route only escaped by falling back to the stored date.
+        t = FakeTransport(posts={"/v1/subscriptions/sub_1": _Resp(200, {
+            "id": "sub_1", "status": "active", "cancel_at_period_end": True,
+            "items": {"data": [{"id": "si_1", "current_period_end": 1827941245}]}})})
+        p = payments_stripe.StripeProvider("sk_test_x", post=t)
+        out = p.cancel("sub_1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["current_period_end"], 1827941245)
+
     def test_cancel_with_nothing_on_file_refuses(self):
         p = payments_stripe.StripeProvider("sk_test_x", post=FakeTransport())
         self.assertFalse(p.cancel("")["ok"])
