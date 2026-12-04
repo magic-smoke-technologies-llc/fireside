@@ -67,6 +67,37 @@ class TestBillingState(unittest.TestCase):
         self.assertFalse(billing.active(self.conn, "u1"))
 
 
+    def test_a_zero_period_does_not_erase_a_stored_one(self):
+        # A stored 0 reads as "never lapses" (billing.active), so a provider
+        # event that could not name the period must keep the date we hold.
+        billing.upsert(self.conn, "u1", "platform", "active",
+                       provider="paddle", reference="cs_1",
+                       current_period_end=2000000000)
+        row = billing.upsert(self.conn, "u1", "platform", "active",
+                             provider="paddle", reference="cs_1",
+                             current_period_end=0)
+        self.assertEqual(row["current_period_end"], 2000000000)
+        self.assertTrue(billing.active(self.conn, "u1"))
+
+    def test_a_real_period_still_moves_the_stored_one(self):
+        # Positive control for the guard above: a newer date must still land,
+        # so that test is not green because nothing ever updates.
+        billing.upsert(self.conn, "u1", "platform", "active",
+                       current_period_end=2000000000)
+        row = billing.upsert(self.conn, "u1", "platform", "active",
+                             current_period_end=2100000000)
+        self.assertEqual(row["current_period_end"], 2100000000)
+
+    def test_addon_zero_period_does_not_erase_a_stored_one(self):
+        billing.upsert_addon(self.conn, "u1", billing.STORAGE_ADDON, 1,
+                             "active", current_period_end=2000000000)
+        row = billing.upsert_addon(self.conn, "u1", billing.STORAGE_ADDON, 2,
+                                   "active", current_period_end=0)
+        # quantity moved, the date did not: the guard is on the date only.
+        self.assertEqual(row["quantity"], 2)
+        self.assertEqual(row["current_period_end"], 2000000000)
+
+
 class TestStripeTier(unittest.TestCase):
     def _p(self, resp):
         fp = FakePost(resp)
