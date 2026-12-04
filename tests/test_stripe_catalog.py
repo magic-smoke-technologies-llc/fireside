@@ -54,6 +54,30 @@ class TestStripeLadderMatchesThePriceList(unittest.TestCase):
         self.assertEqual(p._plan("platform", "year").amount_cents, 3600)
         self.assertEqual(p._plan("platform").interval, "month")
 
+    def test_a_single_plan_sends_the_cycle_it_asked_for(self):
+        class Post:
+            def __init__(self):
+                self.calls = []
+
+            def __call__(self, url, data=None, auth=None, timeout=None):
+                self.calls.append((url, dict(data or {})))
+                return ps._Response(200, '{"id": "cs_1", "url": "https://pay/x"}')
+
+        post = Post()
+        p = ps.StripeProvider("sk_test_x", post=post, plans=ps.default_plans())
+        out = p.checkout("platform", {"user": "u1", "interval": "year"})
+        self.assertTrue(out.ok, out.detail)
+        body = post.calls[-1][1]
+        self.assertEqual(body["line_items[0][price_data][unit_amount]"], "3600")
+        self.assertEqual(body["line_items[0][price_data][recurring][interval]"], "year")
+        self.assertEqual(body["metadata[interval]"], "year")
+
+        # No cycle means the monthly price, the figure the page prints.
+        out = p.checkout("platform", {"user": "u1"})
+        self.assertTrue(out.ok, out.detail)
+        body = post.calls[-1][1]
+        self.assertEqual(body["line_items[0][price_data][unit_amount]"], "500")
+
     def test_a_cart_item_sends_the_cycle_it_asked_for(self):
         class Post:
             def __init__(self):

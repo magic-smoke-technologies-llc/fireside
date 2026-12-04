@@ -300,6 +300,14 @@ class BillingRoutes:
             except (TypeError, ValueError):
                 quantity = 1
             meta["quantity"] = max(1, quantity)
+            # One rung is sold monthly and yearly under the same id, so the
+            # cycle has to travel with the plan or the provider sells its
+            # default (month). The page used to drop it: it printed "$36 a
+            # year" and the card was asked for $5 a month.
+            cycle = str(body.get("interval") or body.get("cycle")
+                        or q.get("interval") or q.get("cycle") or "").strip().lower()
+            if cycle in ("month", "year"):
+                meta["interval"] = cycle
         # Storage is what a plan buys; the wallet does not. A free account may
         # put dollars in the wallet and spend them on narration, but a block of
         # room is not for sale on free, because that room is the reason to move
