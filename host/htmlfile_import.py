@@ -134,6 +134,12 @@ def extract(page: str) -> dict:
         out.append({"title": ch["title"], "blocks": blocks,
                     "words": sum(len(p.split()) for p in paras)})
 
+    # One chapter names itself after the work, the way the AO3 URL reader does
+    # it: the same story imported by link and by file must look the same on the
+    # shelf, or a replace between them reads as a different book.
+    if len(out) == 1 and not out[0]["title"]:
+        out[0]["title"] = (_title_of(page) or page_title(page) or "")[:160]
+
     plain = "\n\n".join(b["text"] for ch in out for b in ch["blocks"])
     m = _AUTHOR.search(page)
     wid = _work_id(page)

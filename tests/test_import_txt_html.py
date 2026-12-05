@@ -224,6 +224,23 @@ class TestAo3File(unittest.TestCase):
     def test_one_chapter_for_a_one_chapter_work(self):
         self.assertEqual(len(self.parsed["chapters"]), 1)
         self.assertEqual(self.parsed["chapter_source"], "one")
+        # same name the URL reader gives it, so a link import and a file import
+        # of the same work replace each other instead of reading as two books
+        self.assertEqual(self.parsed["chapters"][0]["title"], "Fire")
+
+    def test_the_url_reader_and_the_file_reader_agree_on_the_same_page(self):
+        from plugins.reader.ao3.plugin import parse_ao3
+        import re as _re
+        for name in ("ao3_work_single.html", "ao3_work_multi.html"):
+            page = fixture(name)
+            by_url = parse_ao3(page, "https://archiveofourown.org/works/1")
+            by_file = htmlfile_import.extract(page)
+            self.assertEqual(by_url["title"], by_file["title"])
+            self.assertEqual(len(by_url["chapters"]), len(by_file["chapters"]))
+            for a, b in zip(by_url["chapters"], by_file["chapters"]):
+                self.assertEqual(_re.sub(r"\s+", " ", a["text"]).strip(),
+                                 _re.sub(r"\s+", " ", "\n\n".join(
+                                     x["text"] for x in b["blocks"])).strip())
 
     def test_a_multi_chapter_export_splits_by_chapter_and_drops_the_afterword(self):
         parsed = htmlfile_import.extract(fixture("ao3_work_multi.html"))
