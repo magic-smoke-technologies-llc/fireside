@@ -58,7 +58,10 @@ class Txt:
         name = req.get("filename") or ""
         ext = _extension(name)
         if ext in _TEXT_EXT:
-            return True
+            # A PDF or a zip that someone renamed .txt is still a PDF or a zip:
+            # its own reader should have it, and the format, not the name, is
+            # what decides how it is read.
+            return not (data[:4] == b"PK\x03\x04" or data.startswith(b"%PDF"))
         if ext:
             return False
         return _reads_as_prose(data) is True

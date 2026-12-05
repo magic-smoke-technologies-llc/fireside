@@ -26,10 +26,19 @@ from host import textdecode
 
 _NAME = re.compile(r"[ _]+")
 _NUM = r"(?:\d{1,3}|[ivxlcdm]{1,7}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
+# After the number comes either a separator and a title ("Chapter 1: The Fall")
+# or nothing but punctuation ("Chapter I.", "CHAPTER II.", "Chapter I.]"), which
+# is how Gutenberg and a lot of exported text files write it.
+_TRAIL = r"[.:\]\)\u2013\u2014\-]*"
 _CHAPTER = re.compile(r"(?i)^(?:chapter|part|book)\s+" + _NUM +
-                      r"(?:\s*[:.\-\u2013\u2014]\s*\S.*|\s*)$")
+                      r"(?:\s*[:.\-\u2013\u2014]\s*\S.*|\s*" + _TRAIL + r"\s*)$")
 _NAMED = re.compile(r"(?i)^(?:prologue|epilogue|interlude|foreword|afterword)"
-                    r"(?:\s*[:.\-\u2013\u2014]\s*\S.*)?$")
+                    r"(?:\s*[:.\-\u2013\u2014]\s*\S.*|\s*" + _TRAIL + r"\s*)$")
+
+# Project Gutenberg says where the book is. Taking that at its word is not a
+# guess, and it keeps the licence and the header stamp out of the narration.
+_PG_START = re.compile(r"(?im)^\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*$")
+_PG_END = re.compile(r"(?im)^\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*$")
 _MARKDOWN = re.compile(r"^#{1,6}\s+(\S.*?)\s*#*$")
 # A line this long is a wrapped line of prose, not a line of verse.
 FULL_LINE = 40
@@ -49,7 +58,9 @@ def heading_of(line: str):
     if m:
         return m.group(1).strip()
     if _CHAPTER.match(s) or _NAMED.match(s):
-        return s
+        # "Chapter I.]" is the caption in a Gutenberg scan; the bracket is not
+        # part of the title the reader sees.
+        return s.rstrip(" .:])-\u2013\u2014").strip()
     return None
 
 
@@ -86,6 +97,12 @@ def extract(data: bytes, filename: str = "") -> dict:
     under two names is a replace rather than a second copy on the shelf.
     """
     text = textdecode.normalise(textdecode.decode(data))
+    m = _PG_START.search(text)
+    if m:
+        text = text[m.end():]
+    m = _PG_END.search(text)
+    if m:
+        text = text[:m.start()]
     if not text.strip():
         raise textdecode.NotText("there is no text in this file")
 

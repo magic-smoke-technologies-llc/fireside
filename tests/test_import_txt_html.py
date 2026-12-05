@@ -96,6 +96,26 @@ class TestTxtChapters(unittest.TestCase):
                          ["Chapter 1", "Chapter 2: The Return"])
         self.assertEqual(len(parsed["chapters"][0]["blocks"]), 1)
 
+    def test_headings_with_trailing_punctuation_split(self):
+        # The Gutenberg and exported-text shape: "Chapter I." and "CHAPTER II."
+        # and, in a scan, "Chapter I.]".
+        parsed = txt_import.extract(
+            b"Chapter I.\n\nA truth.\n\nCHAPTER II.\n\nAnother.\n\nChapter I.]\n\nThird.\n",
+            "pp.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter I", "CHAPTER II", "Chapter I"])
+
+    def test_gutenberg_licence_outside_its_own_markers_is_not_imported(self):
+        star = b"*" * 3
+        data = (star + b" START OF THE PROJECT GUTENBERG EBOOK X " + star +
+                b"\n\nChapter 1\n\nThe book.\n\n" +
+                star + b" END OF THE PROJECT GUTENBERG EBOOK X " + star +
+                b"\n\nLicence boilerplate.\n")
+        parsed = txt_import.extract(data, "x.txt")
+        text = "\n".join(b["text"] for ch in parsed["chapters"] for b in ch["blocks"])
+        self.assertIn("The book.", text)
+        self.assertNotIn("Licence boilerplate", text)
+
     def test_markdown_headings_split(self):
         parsed = txt_import.extract(b"# One\n\na\n\n## Two\n\nb\n", "x.txt")
         self.assertEqual([c["title"] for c in parsed["chapters"]], ["One", "Two"])
@@ -158,6 +178,10 @@ class TestTxtPlugin(unittest.TestCase):
     def test_a_named_non_text_file_is_left_alone(self):
         self.assertFalse(self.p.matches({"kind": "upload", "filename": "notes.json",
                                          "data": b'{"a": 1}\n'}))
+
+    def test_a_pdf_named_txt_still_goes_to_the_pdf_reader(self):
+        self.assertFalse(self.p.matches({"kind": "upload", "filename": "x.txt",
+                                         "data": b"%PDF-1.4\n"}))
 
     def test_a_file_with_no_extension_is_claimed_only_when_it_reads_as_prose(self):
         self.assertTrue(self.p.matches({"kind": "upload", "filename": "story",
