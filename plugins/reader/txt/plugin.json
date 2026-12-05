@@ -1,0 +1,9 @@
+{
+  "id": "txt",
+  "kind": "reader",
+  "label": "Text file",
+  "version": "1.0",
+  "entry": "plugin.py",
+  "class": "Txt",
+  "order": 4
+}
