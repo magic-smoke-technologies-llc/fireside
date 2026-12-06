@@ -96,6 +96,17 @@ def _element(page: str, start: int, tag: str) -> str:
     return page[start:]
 
 
+def slice_element(page: str, start: int, tag: str) -> str:
+    """The element beginning at `start`, through its own closing tag.
+
+    Public because more than one reader needs it: the AO3 URL reader slices a
+    chapter by div, and the saved-page reader slices a work's container. A
+    regex cannot do it (nested divs end the lazy match at the first inner
+    close), so the balanced count lives in one place.
+    """
+    return _element(page, start, tag)
+
+
 def _drop(page: str, pattern: str) -> str:
     out, last = [], 0
     for m in re.finditer(pattern, page):

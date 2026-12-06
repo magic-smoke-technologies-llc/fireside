@@ -18,9 +18,15 @@ PLUGINS = os.path.join(ROOT, "plugins")
 class TestReaderTree(unittest.TestCase):
     def test_specific_sources_first_generic_last(self):
         ids = [p.id for p in discover("reader", PLUGINS)]
-        # pdf first: its magic bytes are unambiguous. Then docx before epub,
-        # because both are zips and the docx reader asks a narrower question.
-        self.assertEqual(ids, ["pdf", "docx", "epub", "ao3", "keiramarcos", "quantumbang", "web"])
+        # A saved page and a text file are the only readers whose content check
+        # is cheap and decisive: '<' is HTML, a text extension is text. They go
+        # before pdf/docx/epub because those claim magic bytes, and a misnamed
+        # file still belongs to the reader that can actually read it. Then pdf
+        # first among the binaries: its magic is unambiguous. Then docx before
+        # epub, because both are zips and the docx reader asks a narrower
+        # question.
+        self.assertEqual(ids, ["htmlfile", "txt", "pdf", "docx", "epub", "ao3",
+                               "keiramarcos", "quantumbang", "web"])
 
     def test_reader_objects_expose_the_contract(self):
         for p in discover("reader", PLUGINS):

@@ -1,0 +1,9 @@
+{
+  "id": "htmlfile",
+  "kind": "reader",
+  "label": "HTML page",
+  "version": "1.0",
+  "entry": "plugin.py",
+  "class": "HtmlFile",
+  "order": 3
+}
