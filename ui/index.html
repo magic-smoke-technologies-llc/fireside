@@ -1923,7 +1923,7 @@ function sha256hex(bytes) {
    The first request after that can reach the ingress before a replica is up,
    and the ingress answers 502/503 (or drops the connection) instead of
    waiting the ~25 s a cold start takes. Reads are safe to repeat, so they
-   wait and try again; a mutating call is not, and only the read-shaped POSTs
+   wait up to about 35 s and try again; a mutating call is not, and only the read-shaped POSTs
    below take the retry at all. */
 const COLD_STATUS = [502, 503, 504];
 const COLD_POSTS = ['/voices', '/estimate'];
@@ -1933,7 +1933,7 @@ const coldSafe = (path, opts) => {
   if (m === 'POST') { try { return COLD_POSTS.indexOf(new URL(path, location.href).pathname) >= 0; } catch (_) { return false; } }
   return false;
 };
-const coldWait = n => new Promise(r => setTimeout(r, Math.min(6000, 500 * (1 << n))));
+const coldWait = n => new Promise(r => setTimeout(r, Math.min(8000, 500 * (1 << n))));
 async function api(path, opts, coldTry) {
   const n = coldTry || 0;
   let r;
@@ -1941,10 +1941,10 @@ async function api(path, opts, coldTry) {
     r = await fetch(path, opts);
   } catch (e) {
     // A network drop is a cold start only if we are still online.
-    if (n < 6 && (typeof navigator === 'undefined' || navigator.onLine) && coldSafe(path, opts)) { await coldWait(n); return api(path, opts, n + 1); }
+    if (n < 8 && (typeof navigator === 'undefined' || navigator.onLine) && coldSafe(path, opts)) { await coldWait(n); return api(path, opts, n + 1); }
     throw e;
   }
-  if (COLD_STATUS.indexOf(r.status) >= 0 && n < 6 && coldSafe(path, opts)) {
+  if (COLD_STATUS.indexOf(r.status) >= 0 && n < 8 && coldSafe(path, opts)) {
     await coldWait(n);
     return api(path, opts, n + 1);
   }
