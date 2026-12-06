@@ -502,6 +502,7 @@
   "The provider is on: {env}, {n} price id(s).": "El proveedor está activo: {env}, {n} identificador(es) de precio.",
   "The queue is empty.": "La cola está vacía.",
   "The queue is empty. Open a book and press ＋ Queue to add it. When a book finishes, the next one plays.": "La cola está vacía. Abre un libro y pulsa ＋ Cola para añadirlo. Cuando un libro termina, suena el siguiente.",
+  "The server was still waking up. Try again in a few seconds.": "El servidor todavía estaba despertando. Inténtalo de nuevo en unos segundos.",
   "The sites a link can come from. Each source asks for what it needs (AO3 asks for a cookie). These live on the server, never in this browser, and they are used only to fetch the pages you paste.": "Los sitios de los que puede venir un enlace. Cada fuente pide lo que necesita (AO3 pide una cookie). Se guardan en el servidor, nunca en este navegador, y solo se usan para descargar las páginas que pegues.",
   "The two new passwords do not match.": "Las dos contraseñas nuevas no coinciden.",
   "The voice a new conversion starts on, and the voice the sandbox opens on. A book already voiced keeps the voice it has until you convert it again.": "La voz con la que empieza una conversión nueva y con la que abre el probador. Un libro ya convertido conserva su voz hasta que lo conviertas otra vez.",
