@@ -390,6 +390,50 @@ class TestImportAndVoice(unittest.TestCase):
         self.assertEqual(s, 409, again)
         self.assertEqual(again["existing"]["book_id"], first["book_id"])
 
+    def test_a_big_txt_imports_and_stores_no_preview_draft(self):
+        # Live MySQL refused every large .txt with 1406 "Data too long for
+        # column 'source_json'": the block draft a reader builds for the preview
+        # is the whole book again, and add_book was writing it into a TEXT
+        # column. Over 64 KB that is a 500 instead of a book. The row must keep
+        # the source's facts and leave the preview's blocks behind.
+        body = "\n\n".join(
+            "Paragraph %d of a book long enough to overrun a TEXT column, with "
+            "enough words in it to matter once it has been stored twice." % i
+            for i in range(900))
+        data = ("Chapter One\n\n" + body + "\n").encode()
+        self.assertGreater(len(data), 65535)
+        s, out = self._import(data, "long.txt")
+        self.assertEqual(s, 200, out)
+        row = self.app.conn.execute(
+            "SELECT source_json FROM books WHERE id=?", (out["book_id"],)).fetchone()
+        stored = json.loads(row["source_json"])
+        self.assertNotIn("draft", stored)
+        self.assertEqual(stored.get("source"), "txt")
+        self.assertTrue(stored.get("identity"))
+        self.assertLess(len(row["source_json"]), 65535)
+
+    def test_a_big_txt_imports_and_stores_no_preview_draft(self):
+        # Live MySQL refused every large .txt with 1406 "Data too long for
+        # column 'source_json'": the block draft a reader builds for the preview
+        # is the whole book again, and add_book was writing it into a TEXT
+        # column. Over 64 KB that is a 500 instead of a book. The row must keep
+        # the source's facts and leave the preview's blocks behind.
+        body = "\n\n".join(
+            "Paragraph %d of a book long enough to overrun a TEXT column, with "
+            "enough words in it to matter once it has been stored twice." % i
+            for i in range(900))
+        data = ("Chapter One\n\n" + body + "\n").encode()
+        self.assertGreater(len(data), 65535)
+        s, out = self._import(data, "long.txt")
+        self.assertEqual(s, 200, out)
+        row = self.app.conn.execute(
+            "SELECT source_json FROM books WHERE id=?", (out["book_id"],)).fetchone()
+        stored = json.loads(row["source_json"])
+        self.assertNotIn("draft", stored)
+        self.assertEqual(stored.get("source"), "txt")
+        self.assertTrue(stored.get("identity"))
+        self.assertLess(len(row["source_json"]), 65535)
+
     def test_the_preview_shows_chapters_and_the_charged_characters(self):
         s, out = self._post("/import/preview", {
             "user": "u1", "kind": "upload", "filename": "s.txt",

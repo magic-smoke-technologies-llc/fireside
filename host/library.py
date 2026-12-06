@@ -15,6 +15,24 @@ from host.authors import author_key
 from host.db import (now, savepoint, release_savepoint,
                      rollback_to_savepoint)
 
+# A reader's block-level draft (host/draft.py) is the whole book again, cut up
+# for the import preview, and it is shown once before anyone confirms. It is
+# not metadata. Persisting it into books.source_json overran the TEXT column on
+# live MySQL (1406 "Data too long for column 'source_json' at row 1") for any
+# file much over 64 KB, which made every large .txt or .docx import a 500.
+# The chapter text is already in its own rows; only the source's own small
+# facts belong in the book row.
+_PREVIEW_ONLY = ("draft",)
+
+
+def stored_meta(meta):
+    """The part of a book's meta that describes the book, not the preview."""
+    out = dict(meta or {})
+    for k in _PREVIEW_ONLY:
+        out.pop(k, None)
+    return out
+
+
 
 def create_user(conn, user_id, name=""):
     conn.execute("INSERT OR IGNORE INTO users(id,name,created_at) VALUES(?,?,?)",
@@ -50,7 +68,7 @@ def add_book(conn, storage, user_id, book, tags_from=None):
         staged.append((i, ch.title, len(text), len(blob), storage.put(blob)))
 
     book_id = book.id or uuid.uuid4().hex
-    meta = dict(book.meta or {})
+    meta = stored_meta(book.meta)
     save = "addbook_" + uuid.uuid4().hex[:12]
     savepoint(conn, save)
     try:
@@ -151,7 +169,7 @@ def replace_book(conn, storage, book_id, book):
     if not (getattr(book, "chapters", None) or []):
         raise Refused("no_chapters",
                       "this file has no readable text to replace the book with", 422)
-    meta = dict(book.meta or {})
+    meta = stored_meta(book.meta)
     old = {c["idx"]: c for c in chapters(conn, book_id)}
     refs, kept, dropped = [], 0, 0
     new_idx = set()
