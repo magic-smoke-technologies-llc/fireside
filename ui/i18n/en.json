@@ -503,6 +503,7 @@
   "The provider is on: {env}, {n} price id(s).": "The provider is on: {env}, {n} price id(s).",
   "The queue is empty.": "The queue is empty.",
   "The queue is empty. Open a book and press ＋ Queue to add it. When a book finishes, the next one plays.": "The queue is empty. Open a book and press ＋ Queue to add it. When a book finishes, the next one plays.",
+  "The server was still waking up. Try again in a few seconds.": "The server was still waking up. Try again in a few seconds.",
   "The sites a link can come from. Each source asks for what it needs (AO3 asks for a cookie). These live on the server, never in this browser, and they are used only to fetch the pages you paste.": "The sites a link can come from. Each source asks for what it needs (AO3 asks for a cookie). These live on the server, never in this browser, and they are used only to fetch the pages you paste.",
   "The two new passwords do not match.": "The two new passwords do not match.",
   "The voice a new conversion starts on, and the voice the sandbox opens on. A book already voiced keeps the voice it has until you convert it again.": "The voice a new conversion starts on, and the voice the sandbox opens on. A book already voiced keeps the voice it has until you convert it again.",

@@ -1919,8 +1919,35 @@ function sha256hex(bytes) {
 }
 
 // --- http ------------------------------------------------------------------
-async function api(path, opts) {
-  const r = await fetch(path, opts);
+/* The hosted app scales to zero when nobody has used it for a few minutes.
+   The first request after that can reach the ingress before a replica is up,
+   and the ingress answers 502/503 (or drops the connection) instead of
+   waiting the ~25 s a cold start takes. Reads are safe to repeat, so they
+   wait up to about 35 s and try again; a mutating call is not, and only the read-shaped POSTs
+   below take the retry at all. */
+const COLD_STATUS = [502, 503, 504];
+const COLD_POSTS = ['/voices', '/estimate'];
+const coldSafe = (path, opts) => {
+  const m = ((opts && opts.method) || 'GET').toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return true;
+  if (m === 'POST') { try { return COLD_POSTS.indexOf(new URL(path, location.href).pathname) >= 0; } catch (_) { return false; } }
+  return false;
+};
+const coldWait = n => new Promise(r => setTimeout(r, Math.min(8000, 500 * (1 << n))));
+async function api(path, opts, coldTry) {
+  const n = coldTry || 0;
+  let r;
+  try {
+    r = await fetch(path, opts);
+  } catch (e) {
+    // A network drop is a cold start only if we are still online.
+    if (n < 8 && (typeof navigator === 'undefined' || navigator.onLine) && coldSafe(path, opts)) { await coldWait(n); return api(path, opts, n + 1); }
+    throw e;
+  }
+  if (COLD_STATUS.indexOf(r.status) >= 0 && n < 8 && coldSafe(path, opts)) {
+    await coldWait(n);
+    return api(path, opts, n + 1);
+  }
   if (r.status === 401) { try { await requireSession(); } catch (_) {} }
   const ct = r.headers.get('content-type') || '';
   if (ct.includes('application/json')) {
@@ -1952,6 +1979,9 @@ const jpostIdem = (p, o) => api(p, { method: 'POST',
 // tells them what to do about it. The server sends the numbers, this formats them.
 function errorText(e) {
   const d = (e && e.data) || {};
+  if (e && [502, 503, 504].indexOf(e.status) >= 0) {
+    return T('The server was still waking up. Try again in a few seconds.');
+  }
   if (d.needed != null && d.available != null) {
     return T('Not enough characters for this run: it needs {needed} and you have {available} available.',
       { needed: nchar(d.needed), available: nchar(d.available) });
