@@ -783,7 +783,9 @@ class LibraryRoutes:
         """
         name = (req.get("filename") or "").lower()
         for ext, what in ((".pdf", "a PDF"), (".docx", "a Word document"),
-                          (".epub", "an EPUB")):
+                          (".epub", "an EPUB"), (".txt", "a text file"),
+                          (".md", "a text file"), (".html", "an HTML page"),
+                          (".htm", "an HTML page"), (".xhtml", "an HTML page")):
             if name.endswith(ext):
                 return {"error": "could not read this file",
                         "detail": "this upload does not open as %s. It may be "
