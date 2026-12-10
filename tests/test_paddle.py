@@ -19,6 +19,27 @@ from host.db import connect
 from host import payments_paddle as paddle
 from host.payments_paddle import Paddle, normalize_event, verify_signature
 
+import datetime
+
+
+# Timestamps are relative to now, so a fixture cannot expire. These tests
+# used to pin 2026-12-07 as the paid-period end; on 2026-12-10 every
+# 'still active' assertion turned false without any code changing.
+def _iso(days):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return (now + datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _epoch(iso):
+    return int(datetime.datetime.strptime(iso, '%Y-%m-%dT%H:%M:%SZ')
+               .replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+END = _iso(30)
+END_LATER = _iso(31)
+SCHED = _iso(20)
+SCHED_TS = _epoch(SCHED)
+
 SECRET = "pdl_ntfset_test_3f9a"
 # Read the ids out of the catalog rather than copying them here. The monthly
 # ids changed on 2026-11-13 ($3/$8/$20 was what the card was charged while the
@@ -41,8 +62,10 @@ def sign(body, ts=None, secret=SECRET):
 
 
 def sub_event(event_type, status="active", price=READER_MONTH, sid="sub_1",
-              uid="user_1", cid="ctm_1", ends="2026-12-07T12:00:00Z",
-              occurred="2026-11-07T12:00:00Z", change=None, eid=None):
+              uid="user_1", cid="ctm_1", ends=None,
+              occurred=None, change=None, eid=None):
+    ends = ends or END
+    occurred = occurred or _iso(-3)
     data = {"id": sid, "customer_id": cid, "status": status,
             "items": [{"status": status, "price": {"id": price},
                        "product_id": "pro_1"}],
@@ -109,7 +132,7 @@ class TestNormalize(unittest.TestCase):
         sub = ev["subscription"]
         self.assertEqual(sub["plan"], "platform")
         self.assertEqual(sub["status"], "active")
-        self.assertEqual(sub["current_period_end"], 1796644800)
+        self.assertEqual(sub["current_period_end"], _epoch(END))
         self.assertEqual(sub["user_id"], "user_1")
         self.assertEqual(ev["customer"]["customer_id"], "ctm_1")
 
@@ -125,7 +148,7 @@ class TestNormalize(unittest.TestCase):
         data = {"id": "sub_9", "customer_id": "ctm_1", "status": "active",
                 "items": [{"status": "canceled", "price": {"id": "pri_old"}},
                           {"status": "active", "price": {"id": STUDIO_MONTH}}],
-                "current_billing_period": {"ends_at": "2026-12-01T00:00:00Z"}}
+                "current_billing_period": {"ends_at": END}}
         ev = normalize_event({"event_type": "subscription.updated", "data": data})
         self.assertEqual(ev["subscription"]["price_id"], STUDIO_MONTH)
         self.assertEqual(ev["subscription"]["plan"], "studio")
@@ -205,33 +228,33 @@ class TestMirror(unittest.TestCase):
 
     def test_out_of_order_delivery_does_not_rewind(self):
         self.apply(sub_event("subscription.updated", status="active",
-                             occurred="2026-11-07T12:00:00Z", eid="ntf_new"))
+                             occurred=_iso(-1), eid="ntf_new"))
         self.apply(sub_event("subscription.created", status="trialing",
-                             occurred="2026-11-01T12:00:00Z", eid="ntf_old"))
+                             occurred=_iso(-6), eid="ntf_old"))
         row = billing.get(self.conn, "user_1")
         self.assertEqual(row["status"], "active")
         self.assertTrue(billing.active(self.conn, "user_1"))
 
     def test_newer_trialing_wins_over_older_active(self):
         self.apply(sub_event("subscription.created", status="active",
-                             occurred="2026-11-01T12:00:00Z", eid="ntf_a"))
+                             occurred=_iso(-6), eid="ntf_a"))
         self.apply(sub_event("subscription.updated", status="trialing",
-                             occurred="2026-11-07T12:00:00Z", eid="ntf_b"))
+                             occurred=_iso(-1), eid="ntf_b"))
         self.assertEqual(billing.get(self.conn, "user_1")["status"], "trialing")
         self.assertTrue(billing.active(self.conn, "user_1"))
 
     def test_cancel_revokes_access(self):
         self.apply(sub_event("subscription.created"))
         self.apply(sub_event("subscription.canceled", status="canceled",
-                             occurred="2026-12-07T12:00:00Z", eid="ntf_c"))
+                             occurred=_iso(-1), eid="ntf_c"))
         self.assertFalse(billing.active(self.conn, "user_1"))
 
     def test_pending_cancel_keeps_access_until_it_lands(self):
         self.apply(sub_event("subscription.created"))
         self.apply(sub_event("subscription.updated", status="active",
                              change={"action": "cancel",
-                                     "effective_at": "2026-12-07T12:00:00Z"},
-                             occurred="2026-11-20T12:00:00Z", eid="ntf_d"))
+                                     "effective_at": SCHED},
+                             occurred=_iso(-2), eid="ntf_d"))
         row = billing.get(self.conn, "user_1")
         self.assertEqual(row["status"], "active")
         self.assertTrue(billing.active(self.conn, "user_1"))
@@ -240,43 +263,43 @@ class TestMirror(unittest.TestCase):
         # The account screen has to be able to say "stops on" rather than
         # "renews on", and status is active for both, so the date is the only
         # way to tell them apart.
-        self.assertEqual(row["cancel_at"], 1796644800)
+        self.assertEqual(row["cancel_at"], SCHED_TS)
 
     def test_a_resumed_subscription_clears_the_scheduled_cancel(self):
         self.apply(sub_event("subscription.created"))
         self.apply(sub_event("subscription.updated", status="active",
                              change={"action": "cancel",
-                                     "effective_at": "2026-12-07T12:00:00Z"},
-                             occurred="2026-11-20T12:00:00Z", eid="ntf_r1"))
+                                     "effective_at": SCHED},
+                             occurred=_iso(-2), eid="ntf_r1"))
         self.assertTrue(billing.get(self.conn, "user_1")["cancel_at"])
         self.apply(sub_event("subscription.updated", status="active",
-                             occurred="2026-11-21T12:00:00Z", eid="ntf_r2"))
+                             occurred=_iso(-1), eid="ntf_r2"))
         self.assertEqual(billing.get(self.conn, "user_1")["cancel_at"], 0)
 
     def test_past_due_does_not_grant(self):
         self.apply(sub_event("subscription.created"))
         self.apply(sub_event("subscription.past_due", status="past_due",
-                             occurred="2026-12-08T12:00:00Z", eid="ntf_e"))
+                             occurred=_iso(-1), eid="ntf_e"))
         self.assertFalse(billing.active(self.conn, "user_1"))
 
     def test_upgrade_projects_the_higher_tier(self):
         self.apply(sub_event("subscription.created", sid="sub_a", eid="ntf_1",
-                             ends="2026-12-07T12:00:00Z"))
+                             ends=END))
         self.apply(sub_event("subscription.created", sid="sub_b", eid="ntf_2",
-                             price=STUDIO_MONTH, occurred="2026-11-08T12:00:00Z",
-                             ends="2026-12-08T12:00:00Z"))
+                             price=STUDIO_MONTH, occurred=_iso(-2),
+                             ends=END_LATER))
         row = billing.get(self.conn, "user_1")
         self.assertEqual(row["plan"], "studio")
         self.assertEqual(row["subscription_id"], "sub_b")
 
     def test_canceling_the_old_rung_does_not_remove_the_new_one(self):
         self.apply(sub_event("subscription.created", sid="sub_a", eid="ntf_1",
-                             ends="2026-12-07T12:00:00Z"))
+                             ends=END))
         self.apply(sub_event("subscription.created", sid="sub_b", eid="ntf_2",
-                             price=STUDIO_MONTH, occurred="2026-11-08T12:00:00Z",
-                             ends="2026-12-08T12:00:00Z"))
+                             price=STUDIO_MONTH, occurred=_iso(-2),
+                             ends=END_LATER))
         self.apply(sub_event("subscription.canceled", sid="sub_a", status="canceled",
-                             eid="ntf_3", occurred="2026-11-09T12:00:00Z"))
+                             eid="ntf_3", occurred=_iso(-1)))
         row = billing.get(self.conn, "user_1")
         self.assertEqual(row["plan"], "studio")
         self.assertTrue(billing.active(self.conn, "user_1"))

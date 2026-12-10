@@ -4456,7 +4456,9 @@ async function buyPlan(id, cycle) {
     return;
   }
   // A provider whose checkout is a redirect (Stripe) goes through the server.
-  try { await startCheckout({ plan: id }, msg); }
+  // The cycle goes with the id: one rung is two Prices, and dropping it here
+  // sold the monthly price under a button that said "$36 a year".
+  try { await startCheckout({ plan: id, interval: cycle || 'month' }, msg); }
   catch (e) { if (msg) msg.textContent = errorText(e); }
 }
 // The two one-time things a signed-in reader buys, next to the plans: money in

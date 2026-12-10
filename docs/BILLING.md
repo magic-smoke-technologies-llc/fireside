@@ -81,10 +81,19 @@ else's tool.
 1. `FIRESIDE_PAYMENT_PROVIDER=payments_stripe` and `FIRESIDE_STRIPE_KEY` (live
    key; a restricted key with the right scopes is preferred).
 2. The webhook endpoint in Stripe: `https://<host>/webhook/stripe`, subscribed to
-   `checkout.session.completed`, `customer.subscription.*`, and `invoice.paid` /
-   `invoice.payment_failed` / `invoice.payment_action_required`. Its signing
-   secret goes in `FIRESIDE_STRIPE_WEBHOOK_SECRET`.
+   `checkout.session.completed` and `checkout.session.async_payment_succeeded`.
+   Those are the two events the provider acts on; every other type is
+   acknowledged and ignored, so subscribing to more only adds noise. Its signing
+   secret goes in `FIRESIDE_STRIPE_WEBHOOK_SECRET`. The endpoint can be created
+   by API (`POST /v1/webhook_endpoints`), which returns the secret in the same
+   response, so no dashboard step is needed.
 3. `FIRESIDE_BASE_URL=https://<host>` — or trust `X-Forwarded-Proto`, which the
    ingress sets; without one of them every return URL is minted as `http://`.
-4. Optionally the Price ids (`FIRESIDE_STRIPE_PRICE_*`) so the dashboard and the
-   Customer Portal see named products.
+4. Optionally the Price ids so the dashboard and the Customer Portal see named
+   products instead of anonymous inline prices. One Product per rung, a Price
+   per cycle: `FIRESIDE_STRIPE_PLAN_PRICES` is
+   `{"platform":{"month":"price_...","year":"price_..."},...}` (the same shape
+   as `FIRESIDE_PADDLE_PLAN_PRICES`) and `FIRESIDE_STRIPE_STORAGE_PRICE` is
+   `{"price_id":"price_...","amount_cents":200}`. `payments_stripe.create_prices`
+   makes them and prints the JSON to paste in. Without ids, checkout prices the
+   line inline at the amounts in `host/plans.py`, which still works.

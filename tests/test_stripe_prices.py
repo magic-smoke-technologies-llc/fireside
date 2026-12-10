@@ -48,7 +48,7 @@ class TestPriceObjects(unittest.TestCase):
         self.assertTrue(p.checkout("platform", {"user": "u1"}).ok)
         _, body = post.calls[-1]
         self.assertNotIn("line_items[0][price]", body)
-        self.assertEqual(body["line_items[0][price_data][unit_amount]"], "300")
+        self.assertEqual(body["line_items[0][price_data][unit_amount]"], "500")
         self.assertEqual(body["line_items[0][price_data][recurring][interval]"], "month")
 
     def test_a_cart_mixes_configured_and_inline_lines(self):
@@ -66,16 +66,32 @@ class TestPriceObjects(unittest.TestCase):
         self.assertEqual(body["line_items[1][price_data][unit_amount]"], "100")
         self.assertEqual(body["line_items[1][quantity]"], "2")
 
-    def test_env_attaches_price_ids(self):
-        plans = ps._plans_from_env({"FIRESIDE_STRIPE_PRICE_PLATFORM": " price_p ",
-                                    "FIRESIDE_STRIPE_PRICE_STORAGE": "price_s"})
-        got = {x.id: x.price for x in plans}
-        self.assertEqual(got, {"platform": "price_p", "storage": "price_s"})
+    def test_env_attaches_a_id_per_cycle(self):
+        plans = ps._plans_from_env({
+            "FIRESIDE_STRIPE_PLAN_PRICES": json.dumps(
+                {"platform": {"month": " price_m ", "year": "price_y"}}),
+            "FIRESIDE_STRIPE_STORAGE_PRICE": json.dumps({"price_id": "price_s"})})
+        got = {(x.id, x.interval): x.price for x in plans}
+        self.assertEqual(got[("platform", "month")], "price_m")
+        self.assertEqual(got[("platform", "year")], "price_y")
+        self.assertEqual(got[("storage", "month")], "price_s")
+        self.assertEqual(got[("listener", "month")], "")
+
+    def test_a_half_table_does_not_smuggle_a_price_into_the_other_cycle(self):
+        plans = ps._plans_from_env({"FIRESIDE_STRIPE_PLAN_PRICES": json.dumps(
+            {"platform": {"month": "price_m"}})})
+        got = {(x.id, x.interval): x.price for x in plans}
+        self.assertEqual(got[("platform", "month")], "price_m")
+        self.assertEqual(got[("platform", "year")], "")
+
+    def test_a_malformed_table_is_ignored_whole(self):
+        plans = ps._plans_from_env({"FIRESIDE_STRIPE_PLAN_PRICES": "{not json"})
+        self.assertEqual([x.price for x in plans], [""] * len(plans))
 
     def test_no_env_leaves_prices_empty(self):
         plans = ps._plans_from_env({})
-        self.assertEqual([x.price for x in plans], ["", ""])
-        self.assertEqual(plans[0].amount_cents, 300)
+        self.assertEqual({x.price for x in plans}, {""})
+        self.assertEqual(plans[0].amount_cents, 500)
 
 
 class TestCreatePrices(unittest.TestCase):
@@ -94,11 +110,15 @@ class TestCreatePrices(unittest.TestCase):
                 return ps._Response(200, json.dumps({"id": "price_%d" % self.n}))
 
         made = ps.create_prices(_provider(Post()))
-        self.assertEqual([m["plan"] for m in made], ["platform", "storage"])
+        self.assertEqual([(m["plan"], m["interval"]) for m in made],
+                         [("platform", "month"), ("platform", "year"),
+                          ("listener", "month"), ("listener", "year"),
+                          ("studio", "month"), ("studio", "year"),
+                          ("storage", "month")])
         self.assertTrue(all(m["price"].startswith("price_") for m in made))
         price_calls = [d for u, d in seen if u.endswith("/v1/prices")]
         self.assertEqual(price_calls[0]["recurring[interval]"], "month")
-        self.assertEqual(price_calls[0]["unit_amount"], "300")
+        self.assertEqual(price_calls[0]["unit_amount"], "500")
 
 
 if __name__ == "__main__":

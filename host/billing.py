@@ -46,7 +46,10 @@ def upsert(conn, uid, plan, status, provider="", reference="",
     A lifecycle event often knows the status but not the checkout session, and a
     checkout knows both. An empty value therefore never overwrites a stored one:
     `excluded` is only taken when it is non-empty, so a renewal cannot blank the
-    ids that make a later cancel possible.
+    ids that make a later cancel possible. `current_period_end` follows the same
+    rule because a stored 0 is not "no date" - billing.active() reads it as never
+    lapsed - so a provider answer that could not name the period must keep the
+    date we already hold.
     """
     conn.execute(
         "INSERT INTO subscriptions (user_id, plan, status, provider, reference, "
@@ -55,7 +58,9 @@ def upsert(conn, uid, plan, status, provider="", reference="",
         "ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan, "
         "status=excluded.status, provider=excluded.provider, "
         "reference=COALESCE(NULLIF(excluded.reference, ''), subscriptions.reference), "
-        "current_period_end=excluded.current_period_end, "
+        "current_period_end=CASE WHEN excluded.current_period_end<>0 "
+        "THEN excluded.current_period_end "
+        "ELSE subscriptions.current_period_end END, "
         "cancel_at=excluded.cancel_at, "
         "customer=COALESCE(NULLIF(excluded.customer, ''), subscriptions.customer), "
         "subscription_id=COALESCE(NULLIF(excluded.subscription_id, ''), "
@@ -158,7 +163,9 @@ def upsert_addon(conn, uid, addon, quantity, status, provider="", reference="",
         "ON CONFLICT(user_id, addon) DO UPDATE SET quantity=excluded.quantity, "
         "status=excluded.status, provider=excluded.provider, "
         "reference=COALESCE(NULLIF(excluded.reference, ''), addons.reference), "
-        "current_period_end=excluded.current_period_end, "
+        "current_period_end=CASE WHEN excluded.current_period_end<>0 "
+        "THEN excluded.current_period_end "
+        "ELSE addons.current_period_end END, "
         "cancel_at=excluded.cancel_at, "
         "customer=COALESCE(NULLIF(excluded.customer, ''), addons.customer), "
         "subscription_id=COALESCE(NULLIF(excluded.subscription_id, ''), "
