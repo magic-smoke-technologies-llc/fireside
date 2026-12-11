@@ -408,9 +408,20 @@ _OAUTH_COOKIES = {"state": auth.STATE_COOKIE, "link": auth.LINK_COOKIE,
                   "pkce": auth.PKCE_COOKIE}
 
 
+# Response bodies are written in slices this big. sendall() treats the socket
+# timeout as a deadline for the whole call, so one write of a chapter to a slow
+# phone would time out mid-body; per slice, the timeout means "no progress".
+WRITE_CHUNK = 64 * 1024
+
+
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "fireside-host/2"
+
+        def _write_body(self, data):
+            view = memoryview(data)
+            for i in range(0, len(view), WRITE_CHUNK):
+                self.wfile.write(view[i:i + WRITE_CHUNK])
 
         # ---- cookies + redirects ---------------------------------------------
         def _cookie(self, name):
@@ -860,7 +871,7 @@ def make_handler(app):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                self._write_body(raw)
             elif isinstance(payload, dict) and "_raw" in payload:
                 raw = payload["_raw"]
                 # Media asks for a slice; a body shorter than the file it asked
@@ -882,7 +893,7 @@ def make_handler(app):
                     self.send_header("Cache-Control", payload["_cache"])
                 self.send_header("X-Checksum", payload.get("checksum", ""))
                 self.end_headers()
-                self.wfile.write(body)
+                self._write_body(body)
             else:
                 self._json(status, payload)
 
@@ -948,13 +959,38 @@ def hosted_from(flag=False):
     return bool(flag) or _truthy(os.environ.get("FIRESIDE_HOSTED"))
 
 
+def _positive_env(name, default, kind):
+    """`kind(os.environ[name])` when that is a positive number, else `default`."""
+    try:
+        v = kind(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return v if v > 0 else default
+
+
+class Server(ThreadingHTTPServer):
+    # The stdlib backlog is 5. One page load opens a dozen requests at once
+    # (shell, library, covers, progress), so a burst on a cold box got refused
+    # connections and SYN retransmits that read as a slow server.
+    request_queue_size = 128
+    daemon_threads = True       # a stuck request must not hold up a shutdown
+
+
 def serve(app=None, port=8788, host="127.0.0.1"):
     # The app applies the settings saved in the DB into the environment, so it
     # has to exist before the provider is registered; otherwise a key saved on
     # the admin screen is invisible until the next deploy.
     app = app or App()
     payments.load()      # register the payment provider named by FIRESIDE_PAYMENT_PROVIDER
-    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    handler = make_handler(app)
+    # Without a timeout a client that connects and goes quiet holds its thread
+    # forever. The timeout bounds each socket operation, not the request: a
+    # slow upload keeps going as long as bytes keep arriving, and a long
+    # chapter download is written in WRITE_CHUNK slices for the same reason.
+    handler.timeout = _positive_env("FIRESIDE_HTTP_TIMEOUT", 60, float)
+    server_cls = type("Server", (Server,), {
+        "request_queue_size": _positive_env("FIRESIDE_HTTP_BACKLOG", 128, int)})
+    httpd = server_cls((host, port), handler)
     return app, httpd
 
 
