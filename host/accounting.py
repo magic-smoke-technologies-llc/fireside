@@ -12,6 +12,7 @@ without a duplicate debit.
 """
 
 import sqlite3
+import sys
 import uuid
 
 from host.db import (now, savepoint, release_savepoint, exclusive,
@@ -411,8 +412,14 @@ def settle_run(conn, storage, speech, book_id, todo, rules, voice, model, speed,
     try:
         remaining = _jobs.stale_book_chars(conn, storage, speech, book_id, todo,
                                            rules, voice, model, speed)
-    except Exception:
-        remaining = 0
+    except Exception as e:
+        # A charge has to be measured. Taking `remaining` as 0 here billed the
+        # whole quote, voiced or not, in silence. Unmeasured is charged what a
+        # failed run is charged: nothing. The hold goes back, the provider is
+        # not told of a charge, and the reason is on the ledger and stderr.
+        why = "could not measure run %s: %s: %s" % (job_id, type(e).__name__, e)
+        print("fireside: settle_run " + why, file=sys.stderr)
+        return release_unsettled(conn, res_id, why[:250])
     actual = max(0, int(fresh or 0) - int(remaining or 0))
     rep = speech.report({"chars_actual": actual, "cred": cred, "job_id": job_id,
                          "sale": True})
