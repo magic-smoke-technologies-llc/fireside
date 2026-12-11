@@ -537,6 +537,17 @@ class Result:
         return len(self._rows)
 
 
+# How long a second SQLite writer waits for the first to commit before giving
+# up with "database is locked". sqlite3's own default is 5s; a render worker's
+# chapter write can sit behind a slow request transaction for longer than that.
+SQLITE_BUSY_TIMEOUT_SECONDS = 30
+
+# A MySQL connection idle longer than this is pinged (and reconnected if the
+# server dropped it) before its next statement. Well under any wait_timeout a
+# server or a cloud gateway is likely to enforce.
+MYSQL_PING_IDLE_SECONDS = 30
+
+
 class SQLiteConnection:
     """One SQLite connection, safe to share across request threads.
 
@@ -572,8 +583,21 @@ class SQLiteConnection:
 
     def __init__(self, path):
         self._lock = threading.RLock()
-        self._raw = sqlite3.connect(path, check_same_thread=False)
+        # Render workers open their own connection to the same file, so there
+        # are two writers. The busy timeout makes the second one wait for the
+        # first's commit instead of failing with "database is locked"; WAL lets
+        # the request connection keep reading while a worker's write is open.
+        self._raw = sqlite3.connect(path, check_same_thread=False,
+                                    timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
         self._raw.row_factory = sqlite3.Row
+        try:
+            # Persistent in the file; a no-op on every open after the first,
+            # and ":memory:" just answers "memory". A filesystem that cannot
+            # do WAL keeps the old journal, which is slower but correct, so
+            # this must never stop the server from booting.
+            self._raw.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass
 
     def execute(self, sql, params=()):
         with self._lock:
@@ -778,18 +802,53 @@ class MySQLConnection:
         finally:
             boot.close()
         self._raw = pymysql.connect(database=safe, **base)
+        self._last_used = time.monotonic()
 
     def _ping(self):
+        # A ping is a network round trip taken under the global lock, so it is
+        # only paid when the server may have dropped us: after an idle spell.
+        # A connection in steady use is known good; one that dies between two
+        # close statements is caught by the retry in execute().
+        last = getattr(self, "_last_used", None)
+        if last is not None and time.monotonic() - last < MYSQL_PING_IDLE_SECONDS:
+            return
         try:
             self._raw.ping(reconnect=True)
         except Exception:
             pass
 
+    @staticmethod
+    def _dropped(exc):
+        """True when `exc` says the statement never reached the server.
+
+        InterfaceError is pymysql's "the socket is already closed"; 2006 is
+        "server has gone away" on send. Not 2013 (lost *during* the query):
+        that one may have run, and replaying a write could apply it twice.
+        Matched by class name, like is_duplicate, so the module stays optional.
+        """
+        names = {c.__name__ for c in type(exc).__mro__}
+        if "InterfaceError" in names:
+            return True
+        code = exc.args[0] if exc.args else None
+        return "OperationalError" in names and code == 2006
+
     def execute(self, sql, params=()):
         with self._lock:
             self._ping()
+            args = tuple(params) if params else ()
             cur = self._raw.cursor()
-            cur.execute(translate(sql), tuple(params) if params else ())
+            try:
+                cur.execute(translate(sql), args)
+            except Exception as e:
+                # Inside a transaction a reconnect is a new session that has
+                # lost the earlier statements: replaying only this one would
+                # commit half the work, so the caller sees the failure.
+                if self._in_txn or not self._dropped(e):
+                    raise
+                self._raw.ping(reconnect=True)
+                cur = self._raw.cursor()
+                cur.execute(translate(sql), args)
+            self._last_used = time.monotonic()
             head = sql.strip().upper()
             if head.startswith("START TRANSACTION") or head.startswith("BEGIN IMMEDIATE"):
                 self._in_txn = True
