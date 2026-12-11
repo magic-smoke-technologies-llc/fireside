@@ -5,12 +5,12 @@ moved here verbatim so no one file holds the whole server. They use the App's
 own state (self.conn, self.host, ...) and each other through self.
 """
 
-from host import auth, db, dividers, jobs, library, pron, reading
+from host import db, dividers, jobs, library, pron, reading
 
 
 class JobRoutes:
     def job(self, q, body):
-        j = jobs.job(self.conn, q.get("id", ""))
+        j = self._own_job(self._uid(q, body), q.get("id", ""))
         return (200, j) if j else (404, {"error": "no job"})
 
     def jobs_list(self, q, body):
@@ -25,23 +25,25 @@ class JobRoutes:
         chapter. A job that already finished is reported, not restarted."""
         uid = self._uid(q, body)
         jid = body.get("job") or q.get("job") or q.get("id") or ""
-        j = jobs.job(self.conn, jid)
+        j = self._own_job(uid, jid)
         if not j:
             return 404, {"error": "no job"}
-        if j["user_id"] != uid and not auth.is_admin(self.conn, uid):
-            return 403, {"error": "not your job"}
         if j["status"] in ("done", "error", "cancelled"):
             return 200, {"cancel": False, "job": j, "reason": j["status"]}
-        jobs.request_cancel(jid)
+        # The row first, then the signal: a worker that has not parked its token
+        # yet reads the row, and one that has gets the signal.
         self.conn.execute(
             "UPDATE jobs SET status='cancelled',error=?,updated_at=? WHERE id=?",
             ("cancelled by user", db.now(), jid))
         self.conn.commit()
+        jobs.request_cancel(jid)
         return 200, {"cancel": True, "job": jobs.job(self.conn, jid)}
 
     def estimate(self, q, body):
         """Pre-convert time and disk, before the user commits to a long job."""
         book_id = q.get("book", "")
+        if not self._own_book(self._uid(q, body), book_id):
+            return 404, {"error": "no such book"}
         provider = q.get("provider", "")
         rows = library.chapters(self.conn, book_id)
         idxs = [c["idx"] for c in rows]
@@ -61,7 +63,8 @@ class JobRoutes:
 
     def progress(self, q, body):
         book_id = q.get("book", "")
-        b = library.get_book(self.conn, book_id) or {}
+        if not self._own_book(self._uid(q, body), book_id):
+            return 404, {"error": "no such book"}
         ch = library.chapters(self.conn, book_id)
         rends = {}
         for r in library.renditions(self.conn, book_id):
@@ -80,6 +83,8 @@ class JobRoutes:
 
     def text(self, q, body):
         """The chapter's text, for the now-playing page. Not the audio path."""
+        if not self._own_book(self._uid(q, body), q.get("book", "")):
+            return 404, {"error": "no such book"}
         try:
             idx = int(q["idx"])
             t = library.chapter_text(self.conn, self.storage, q["book"], idx)
@@ -103,6 +108,8 @@ class JobRoutes:
     def chapter(self, q, body):
         idx = int(q["idx"])
         book_id = q["book"]
+        if not self._own_book(self._uid(q, body), book_id):
+            return 404, {"error": "no such book"}
         voice = q.get("voice") or ""
         provider = q.get("provider") or ""
         model = q.get("model") or ""

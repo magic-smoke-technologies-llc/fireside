@@ -72,7 +72,11 @@ class TestNoticeBell(BrowserTest):
         self.page.wait_for_timeout(600)
         self.assertEqual(self._unread(), 0, "opening a notice reads it")
         self.assertNotIn("alert", self.page.get_attribute("#bell", "class") or "")
-        self.assert_no_page_errors()
+        # The notice names a book that does not exist, so the page falls back to
+        # the shelf and says so quietly instead of raising the bell. The browser
+        # still logs the refused /progress; that one line is what this test asks
+        # for, and nothing else is allowed.
+        self.assert_no_page_errors(allow_console=("/progress?user=",))
 
 
 if __name__ == "__main__":

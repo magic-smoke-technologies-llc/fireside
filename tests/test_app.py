@@ -362,7 +362,9 @@ class TestApp(unittest.TestCase):
         import urllib.error
         with self.assertRaises(urllib.error.HTTPError) as cm:
             self._post("/cancel", {"user": "u2", "job": r["job_id"]})
-        self.assertEqual(cm.exception.code, 403)
+        # 404, was 403: someone else's job now reads as no job at all, so a
+        # guessed id does not confirm that it belongs to somebody. Still refused.
+        self.assertEqual(cm.exception.code, 404)
 
     def test_stats_and_listen_over_http(self):
         # chars come from finished render jobs; listen time is an append-only

@@ -28,6 +28,10 @@ class RenderRoutes:
 
     def _start_render(self, user, book_id, cid="", provider="", voice="", model="",
                       speed=1.0, only=None, voice_label="", client_cred=None):
+        # First, before anything is quoted or reserved: the caller pays for a
+        # render and the audio lands in the book, so the two must be one person.
+        if not self._own_book(user, book_id):
+            return 404, {"error": "no such book"}
         cred = None
         if cid:
             c = connections.get(self.conn, cid)

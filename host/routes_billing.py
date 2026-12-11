@@ -142,9 +142,20 @@ class BillingRoutes:
                 self.conn, uid, chars, currency="chars", entry_id=entry_id,
                 note="purchase %.2f USD -> %d chars (%s)"
                      % (usd, chars, receipt.reference))
-        if not self._credit_once(receipt.reference, "characters", uid,
-                                 receipt.reference, chars, "direct charge",
-                                 credit):
+        try:
+            fresh = self._credit_once(receipt.reference, "characters", uid,
+                                      receipt.reference, chars, "direct charge",
+                                      credit)
+        except accounting.WrongUnit:
+            # Charged, but the wallet holds dollars: held where the buyer and
+            # support can see it (paymentapply.hold_payment), never relabelled.
+            payload = {"error": "payment held",
+                       "detail": paymentapply.HELD_DETAIL,
+                       "reference": receipt.reference,
+                       "balance": accounting.balance(self.conn, uid)}
+            self._idem_put(uid, idem, 409, payload)
+            return 409, payload
+        if not fresh:
             return 409, {"error": "this payment was already credited",
                          "reference": receipt.reference,
                          "balance": accounting.balance(self.conn, uid)}
@@ -175,13 +186,20 @@ class BillingRoutes:
             return 402, {"error": "not confirmed", "detail": getattr(p, "detail", "")}
         if getattr(p, "user", "") != uid:
             return 403, {"error": "that purchase belongs to another account"}
-        fresh = self._credit_once(
-            p.reference, "characters", uid, p.reference, p.chars,
-            "checkout confirmed",
-            (lambda eid: accounting.topup(
-                self.conn, uid, p.chars, currency="chars", entry_id=eid,
-                note="purchase %d chars (%s)" % (p.chars, p.reference)))
-            if p.chars else None)
+        try:
+            fresh = self._credit_once(
+                p.reference, "characters", uid, p.reference, p.chars,
+                "checkout confirmed",
+                (lambda eid: accounting.topup(
+                    self.conn, uid, p.chars, currency="chars", entry_id=eid,
+                    note="purchase %d chars (%s)" % (p.chars, p.reference)))
+                if p.chars else None)
+        except accounting.WrongUnit:
+            # Not a 200: the page would print "characters added".
+            return 409, {"error": "payment held",
+                         "detail": paymentapply.HELD_DETAIL,
+                         "reference": p.reference,
+                         "balance": accounting.balance(self.conn, uid)}
         return 200, {"ok": True, "chars": p.chars, "credited": fresh,
                      "balance": accounting.balance(self.conn, uid),
                      "reference": p.reference}
@@ -608,11 +626,19 @@ class BillingRoutes:
             # A provider whose events ARE the state (Paddle) hands the core one
             # normalized shape and the core mirrors it. There is no session to
             # re-read and no price is computed here, only what Paddle said.
-            # Idempotency is the event id, so a retry or a replay is a no-op.
-            out = billing.apply_event(self.conn, norm(event) or {})
-            if out.get("kind") == "transaction" and out.get("transaction"):
-                out["wallet"] = self._credit_wallet_tx(pp, out["transaction"],
-                                                       out.get("customer"))
+            # Idempotency is the event id, so a replay is a no-op. Every effect
+            # runs inside apply_event, before the id is recorded: an effect that
+            # raises leaves the event unapplied, so the provider's retry pays it.
+            # Each effect is idempotent on its own (the wallet credit per
+            # transaction id, the refund row per adjustment id).
+            def then(out):
+                if out.get("kind") == "transaction" and out.get("transaction"):
+                    out["wallet"] = self._credit_wallet_tx(
+                        pp, out["transaction"], out.get("customer"))
+                if out.get("kind") == "adjustment" and out.get("adjustment"):
+                    out["refund"] = paymentapply.record_refund(self.conn,
+                                                               out["adjustment"])
+            out = billing.apply_event(self.conn, norm(event) or {}, then=then)
             return 200, out
         ref = ""
         rfn = getattr(pp, "webhook_reference", None)
@@ -631,13 +657,21 @@ class BillingRoutes:
             if not getattr(p, "ok", False):
                 return 200, {"ok": True, "reference": ref, "applied": False,
                              "detail": getattr(p, "detail", "")}
-            fresh = self._credit_once(
-                p.reference, "characters", p.user, p.reference, p.chars,
-                "webhook",
-                (lambda eid: accounting.topup(
-                    self.conn, p.user, p.chars, currency="chars", entry_id=eid,
-                    note="purchase %d chars (%s)" % (p.chars, p.reference)))
-                if p.chars and p.user else None)
+            try:
+                fresh = self._credit_once(
+                    p.reference, "characters", p.user, p.reference, p.chars,
+                    "webhook",
+                    (lambda eid: accounting.topup(
+                        self.conn, p.user, p.chars, currency="chars",
+                        entry_id=eid,
+                        note="purchase %d chars (%s)" % (p.chars, p.reference)))
+                    if p.chars and p.user else None)
+            except accounting.WrongUnit:
+                # Recorded and held (paymentapply.hold_payment); a 200 so the
+                # provider stops retrying something only support can settle.
+                return 200, {"ok": True, "reference": ref, "applied": False,
+                             "user": p.user, "chars": p.chars,
+                             "detail": paymentapply.HELD_DETAIL}
             return 200, {"ok": True, "reference": ref, "applied": fresh,
                          "user": p.user, "chars": p.chars}
         if not ref:

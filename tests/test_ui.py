@@ -267,6 +267,43 @@ class TestBootSafetyNet(unittest.TestCase):
                          "index.html reaches for ids that do not exist")
 
 
+class TestInnerHtmlStaysConstant(unittest.TestCase):
+    """innerHTML in the app script is fed only constants.
+
+    Language names, book titles and voice names are data, and data goes in with
+    textContent or createElement. A constant (a string literal, or an ALL_CAPS
+    table such as the sign-in marks) cannot carry markup from outside, so it
+    is the only thing allowed on the right of an innerHTML assignment.
+    """
+
+    CONSTANT = (r"""(?:'[^'
+]*'|"[^"
+]*"|[A-Z][A-Z0-9_]*(?:\[[^\]
+]*\])?"""
+                r"""(?:\s*\|\|\s*'')?)""")
+
+    def _html(self):
+        with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_innerhtml_assignment_is_a_constant(self):
+        bad = []
+        for n, line in enumerate(self._html().splitlines(), 1):
+            for m in re.finditer(r"\.innerHTML\s*(\+?=)(?!=)\s*(.*)", line):
+                if not re.match(self.CONSTANT + r"\s*(?:;|\}|$)", m.group(2)):
+                    bad.append("line %d: %s" % (n, line.strip()[:120]))
+        self.assertEqual(bad, [], "innerHTML takes constants only; use "
+                         "createElement/textContent for data")
+
+    def test_language_picker_builds_options_with_the_dom(self):
+        html = self._html()
+        start = html.index("const sel = $('#langsel')")
+        block = html[start:html.index("sel.onchange", start)]
+        self.assertNotIn("innerHTML", block)
+        self.assertIn("createElement('option')", block)
+        self.assertIn("textContent", block)
+
+
 class TestClaimEndpoints(unittest.TestCase):
     """The collision-proof door over real HTTP: describe, then confirm by password."""
 
@@ -483,6 +520,35 @@ class TestBookPageConvert(unittest.TestCase):
         self.assertIn('id="npsource"', html)
         self.assertIn('id="npsrclink"', html)
         self.assertIn('data-t="From"', html)
+
+    def test_cover_picker_offers_only_what_the_server_accepts(self):
+        # The server takes JPEG, PNG, GIF and WebP covers and answers anything
+        # else with a 415. A picker that says image/* lets someone choose an
+        # SVG or TIFF only to be refused.
+        html = self._html()
+        m = re.search(r'<input[^>]*id="scovfile"[^>]*>', html)
+        self.assertTrue(m)
+        accept = re.search(r'accept="([^"]*)"', m.group(0))
+        self.assertTrue(accept, "the cover picker declares no accept list")
+        self.assertEqual(sorted(accept.group(1).split(",")),
+                         ["image/gif", "image/jpeg", "image/png", "image/webp"])
+
+    def test_cover_upload_shows_the_servers_refusal(self):
+        # A 415 from the server must reach the person, not vanish. The settings
+        # dialog is a modal (z-index 90) above the ribbon, the toasts and #err,
+        # so fail() alone draws behind it: the refusal has to be written inside
+        # the dialog as well.
+        html = self._html()
+        dlg = html[html.index('id="settingsdlg"'):]
+        self.assertIn('id="scovnote"', dlg[:dlg.index('id="srmallbtn"')])
+        h = html[html.index("$('#scovfile').onchange"):]
+        h = h[:h.index("$('#scovautobtn')")]
+        self.assertIn("coverFail(err)", h)
+        self.assertIn("function coverFail", html)
+        fn = html[html.index("function coverFail"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertIn("errorText(err)", fn)
+        self.assertIn("#scovnote", fn)
 
     def test_book_page_has_book_settings_panel(self):
         # one settings panel holds the metadata and the cover controls; the

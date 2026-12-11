@@ -1,8 +1,12 @@
 name: ui
 
 # UI tests are slow and browser-bound, so they never ride the default push/PR
-# run. They fire on demand (workflow_dispatch) or when a PR carries the `ui`
-# label. Keep them under tests_ui/, not tests/: the `test` job in ci.yml runs
+# run. They fire on demand (workflow_dispatch), when a PR carries the `ui`
+# label, or when a PR touches the files the browser tests exercise (see the
+# `changes` job: ui/**, host/routes_static.py, host/i18n.py, tests_ui/**). It
+# is a separate job rather than a `paths:` filter on the trigger because a
+# trigger-level filter would also stop the `ui` label from running the suite on
+# a PR that touches none of those paths. Not a required check. Keep them under tests_ui/, not tests/: the `test` job in ci.yml runs
 # `unittest discover -s tests`, so a suite parked outside it cannot leak into
 # the fast path by accident.
 #
@@ -23,11 +27,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ui: ${{ steps.diff.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Did the PR touch UI-facing files?
+        id: diff
+        run: |
+          # three-dot: only what the PR itself changed, not what main moved on to
+          if git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" |
+              grep -Eq '^(ui/|host/routes_static\.py$|host/i18n\.py$|tests_ui/)'; then
+            echo "ui=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ui=false" >> "$GITHUB_OUTPUT"
+          fi
+
   ui:
     name: ui
+    needs: changes
+    # `always()` so a skipped `changes` job (workflow_dispatch) does not skip us
     if: >
-      github.event_name == 'workflow_dispatch' ||
-      contains(github.event.pull_request.labels.*.name, 'ui')
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.ui == 'true' ||
+        contains(github.event.pull_request.labels.*.name, 'ui')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -417,8 +417,8 @@ class LibraryRoutes:
             got = self._cover_by_isbn(isbn)
             if got:
                 data, mime = got
-        if not data:
-            return
+        if not data or library.image_type(data) is None:
+            return                      # no cover, or one we will not serve
         try:
             library.set_cover(self.conn, self.storage, book_id, data, mime)
         except Exception as e:          # a cover is a nicety; never fail an import for it
@@ -429,6 +429,8 @@ class LibraryRoutes:
         return bookmeta.cover_by_isbn(isbn)
 
     def cover_get(self, q, body):
+        if not self._own_book(self._uid(q, body), q.get("book", "")):
+            return 404, {"error": "no cover"}
         got = library.cover(self.conn, self.storage, q.get("book", ""))
         if not got:
             return 404, {"error": "no cover"}
@@ -437,7 +439,7 @@ class LibraryRoutes:
 
     def put_cover(self, q, body):
         book_id = body.get("book", "")
-        book = library.get_book(self.conn, book_id)
+        book = self._own_book(self._uid(q, body), book_id)
         if not book:
             return 404, {"error": "no such book"}
         owner = book["user_id"]
@@ -447,6 +449,8 @@ class LibraryRoutes:
             if not got:
                 return 400, {"error": "could not fetch an image from that URL"}
             data, mime = got
+            if library.image_type(data) is None:
+                return self._not_an_image()
             if not self._storage_ok(owner, len(data)):
                 return 507, {"error": "not enough storage",
                              "detail": self._no_room(owner, "this cover", len(data))}
@@ -461,16 +465,22 @@ class LibraryRoutes:
             return 400, {"error": "no image"}
         if len(data) > self.COVER_MAX_BYTES:
             return 413, {"error": "image is too large"}
+        if library.image_type(data) is None:          # the bytes decide, not "mime"
+            return self._not_an_image()
         if not self._storage_ok(owner, len(data)):
             return 507, {"error": "not enough storage",
                          "detail": self._no_room(owner, "this cover", len(data))}
-        library.set_cover(self.conn, self.storage, book_id, data,
-                          body.get("mime") or "image/jpeg")
+        library.set_cover(self.conn, self.storage, book_id, data)
         return 200, {"ok": True, "cover": library.get_book(self.conn, book_id)["cover"]}
+
+    @staticmethod
+    def _not_an_image():
+        return 415, {"error": "that is not an image",
+                     "detail": "a cover must be a JPEG, PNG, GIF or WebP image"}
 
     def clear_cover(self, q, body):
         book_id = body.get("book", "")
-        if not library.get_book(self.conn, book_id):
+        if not self._own_book(self._uid(q, body), book_id):
             return 404, {"error": "no such book"}
         library.clear_cover(self.conn, book_id)
         return 200, {"ok": True, "cover": ""}
@@ -584,7 +594,7 @@ class LibraryRoutes:
 
     def cover_auto(self, q, body):
         book_id = body.get("book", "")
-        b = library.get_book(self.conn, book_id)
+        b = self._own_book(self._uid(q, body), book_id)
         if not b:
             return 404, {"error": "no such book"}
         isbn = b.get("isbn") or body.get("isbn") or (b.get("meta") or {}).get("isbn") or ""
@@ -592,6 +602,8 @@ class LibraryRoutes:
         if not got:
             return 404, {"error": "no cover found" + (" for that ISBN" if isbn else "")}
         data, mime = got
+        if library.image_type(data) is None:
+            return self._not_an_image()
         library.set_cover(self.conn, self.storage, book_id, data, mime)
         return 200, {"ok": True, "cover": library.get_book(self.conn, book_id)["cover"]}
 
@@ -621,7 +633,7 @@ class LibraryRoutes:
         is saved first (the panel just typed one); otherwise the stored one is
         used. The cover is fetched too, but only when the book has none."""
         book_id = body.get("book", "")
-        b = library.get_book(self.conn, book_id)
+        b = self._own_book(self._uid(q, body), book_id)
         if not b:
             return 404, {"error": "no such book"}
         isbn = self._norm_isbn(body.get("isbn"))
@@ -644,7 +656,7 @@ class LibraryRoutes:
             library.set_details(self.conn, book_id, **fields)
         if not b.get("cover"):
             got = self._cover_by_isbn(isbn)
-            if got:
+            if got and library.image_type(got[0]) is not None:
                 try:
                     library.set_cover(self.conn, self.storage, book_id, got[0], got[1])
                 except Exception as e:

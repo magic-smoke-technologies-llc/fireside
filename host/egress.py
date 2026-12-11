@@ -59,17 +59,22 @@ def fetch(url: str, cred=None, credential_hosts=(), limit: int = DEFAULT_LIMIT,
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
     }
     headers.update(t.get("headers") or {})
-    if cred and host_allowed(url, credential_hosts):
-        cookie = cred.get("cookie") or cred.get("session") or ""
-        if cookie:
-            headers["Cookie"] = cookie
+    cookie = (cred.get("cookie") or cred.get("session") or "") if cred else ""
+
+    def cookie_for(hop_url):
+        # Asked again for every redirect hop, not only the first URL: a scoped
+        # site that redirects elsewhere must not hand the user's login along.
+        return cookie if cookie and host_allowed(hop_url, credential_hosts) else ""
+
+    if cookie_for(url):
+        headers["Cookie"] = cookie
     timeout = t.get("timeout", DEFAULT_TIMEOUT)
     retries = int(t.get("retries", 0))
     backoff = float(t.get("backoff", 1.5))
     last = None
     for attempt in range(retries + 1):
         try:
-            return fn(url, headers, limit, timeout, t)
+            return fn(url, headers, limit, timeout, t, cookie_for=cookie_for)
         except netguard.BlockedAddress:
             raise                    # a redirect hop into a private network
         except Exception as e:

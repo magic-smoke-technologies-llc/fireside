@@ -201,9 +201,15 @@ class TestMirror(unittest.TestCase):
         self.assertEqual(billing.customer_for(self.conn, "user_1")["customer_id"], "ctm_1")
 
     def test_email_is_the_fallback_link(self):
-        self.conn.execute("INSERT INTO local_accounts (username, user_id, digest, "
-                          "salt, email, created_at) VALUES (?,?,?,?,?,?)",
-                          ("cat", "local:cat", "x", "y", "cat@example.com", "t"))
+        # Changed 2026-12-10: this used to seed a password account's email,
+        # which is collected at sign-up and never verified (auth.py), so anyone
+        # could register a buyer's address and be handed their subscription.
+        # The fallback now links only a provider-verified identity; the
+        # unverified case is test_an_unverified_email_links_nothing below.
+        self.conn.execute("INSERT INTO identities (provider, subject, user_id, "
+                          "email, email_verified, created_at) VALUES (?,?,?,?,?,?)",
+                          ("google", "g-cat", "local:cat", "cat@example.com", 1,
+                           "t"))
         self.conn.commit()
         # Paddle sends customer.created before subscription.created, so the
         # address is what links a buyer who signed up with a different provider
@@ -215,6 +221,48 @@ class TestMirror(unittest.TestCase):
                                    cid="ctm_2"))
         self.assertEqual(out["user"], "local:cat")
         self.assertTrue(billing.active(self.conn, "local:cat"))
+
+    def _customer(self, cid, email="", uid=None, eid=None):
+        data = {"id": cid, "email": email}
+        if uid:
+            data["custom_data"] = {paddle.METADATA_KEY: uid}
+        return self.apply({"event_type": "customer.updated",
+                           "event_id": eid or "ntf_c_%s_%s" % (cid, uid),
+                           "data": data})
+
+    def test_an_unverified_email_links_nothing(self):
+        """A password account's address is never verified: registering a
+        buyer's email must not make their Paddle customer yours."""
+        self.conn.execute("INSERT INTO local_accounts (username, user_id, digest, "
+                          "salt, email, created_at) VALUES (?,?,?,?,?,?)",
+                          ("mallory", "local:mallory", "x", "y",
+                           "victim@example.com", "t"))
+        self.conn.execute("INSERT INTO identities (provider, subject, user_id, "
+                          "email, email_verified, created_at) VALUES (?,?,?,?,?,?)",
+                          ("github", "gh-m", "gh:mallory", "victim@example.com", 0,
+                           "t"))
+        self.conn.commit()
+        self._customer("ctm_v", email="victim@example.com")
+        self.assertEqual(billing.customer_by_id(self.conn, "ctm_v")["user_id"], "")
+        out = self.apply(sub_event("subscription.created", uid=None, sid="sub_v",
+                                   cid="ctm_v"))
+        self.assertNotIn(out.get("user"), ("local:mallory", "gh:mallory"))
+        self.assertFalse(billing.active(self.conn, "local:mallory"))
+        self.assertFalse(billing.active(self.conn, "gh:mallory"))
+
+    def test_custom_data_cannot_repoint_a_linked_customer(self):
+        """custom_data is written by the browser at checkout. Once a customer
+        is linked, a later event naming another account must not move it."""
+        self._customer("ctm_9", email="a@example.com", uid="user_owner")
+        self._customer("ctm_9", email="a@example.com", uid="user_other")
+        row = billing.customer_by_id(self.conn, "ctm_9")
+        self.assertEqual(row["user_id"], "user_owner")
+        self.assertIsNone(billing.customer_for(self.conn, "user_other"))
+
+    def test_custom_data_still_links_a_new_customer(self):
+        self._customer("ctm_new", uid="user_new")
+        self.assertEqual(billing.customer_by_id(self.conn, "ctm_new")["user_id"],
+                         "user_new")
 
     def test_replay_of_the_same_event_writes_nothing_twice(self):
         ev = sub_event("subscription.created")
@@ -882,8 +930,8 @@ class TestStorageSubscription(unittest.TestCase):
         self.assertEqual(billing.blocks(self.app.conn, "user_1"), 1)
 
 
-class TestWalletCredit(unittest.TestCase):
-    """The wallet load's only receipt is the completed transaction."""
+class _WalletCase(unittest.TestCase):
+    """An app with the Paddle provider registered and a signed post."""
 
     def setUp(self):
         from host.app import App
@@ -902,6 +950,10 @@ class TestWalletCredit(unittest.TestCase):
     def post(self, event):
         body = json.dumps(event, separators=(",", ":")).encode("utf-8")
         return self.app.payment_webhook(body, sign(body), "paddle")
+
+
+class TestWalletCredit(_WalletCase):
+    """The wallet load's only receipt is the completed transaction."""
 
     def test_a_completed_load_credits_the_wallet_once(self):
         status, out = self.post(tx_event())
@@ -931,6 +983,75 @@ class TestWalletCredit(unittest.TestCase):
         self.assertEqual(status, 200, out)
         self.assertFalse(out["wallet"]["credited"])
         self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 0)
+
+    def test_a_delivery_that_failed_to_credit_is_credited_by_the_retry(self):
+        """The event id was recorded before the wallet moved, so a credit that
+        raised answered 500, Paddle retried the same event id, and the retry
+        was told "already applied": the buyer paid and the balance never
+        moved. The event counts as applied only once its effects landed."""
+        real = self.accounting.topup
+        calls = []
+
+        def flaky(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("database went away mid-credit")
+            return real(*a, **kw)
+
+        self.accounting.topup = flaky
+        try:
+            with self.assertRaises(RuntimeError):
+                self.post(tx_event())
+            self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 0)
+            # Paddle retries the same notification id after the 500.
+            status, out = self.post(tx_event())
+        finally:
+            self.accounting.topup = real
+        self.assertEqual(status, 200, out)
+        self.assertNotEqual(out.get("detail"), "already applied", out)
+        self.assertTrue(out["wallet"]["credited"], out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+
+    def test_a_replay_after_success_changes_nothing(self):
+        status, out = self.post(tx_event())
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["wallet"]["credited"])
+        status, out = self.post(tx_event())
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["detail"], "already applied")
+        self.assertNotIn("wallet", out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        n = self.app.conn.execute(
+            "SELECT COUNT(*) AS n FROM paddle_events").fetchone()["n"]
+        self.assertEqual(n, 1)
+
+
+class TestEventRecordedAfterEffects(unittest.TestCase):
+    """A mirror write that fails must not leave the event marked applied."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.conn = connect(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_a_mirror_failure_is_reapplied_by_the_retry(self):
+        ev = sub_event("subscription.created")
+        real = billing.mirror_subscription
+
+        def boom(conn, sub):
+            raise RuntimeError("disk full")
+
+        billing.mirror_subscription = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                billing.apply_event(self.conn, normalize_event(ev))
+        finally:
+            billing.mirror_subscription = real
+        out = billing.apply_event(self.conn, normalize_event(ev))
+        self.assertTrue(out["applied"], out)
+        self.assertTrue(billing.active(self.conn, "user_1"))
 
 
 class TestSignatureHeader(unittest.TestCase):
@@ -962,3 +1083,139 @@ class TestSignatureHeader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WALLET_10 = paddle.DEFAULT_WALLET_PRICES["10"]
+
+
+def tx_lines(lines, total=None, tax=0, currency="USD", eid="ntf_tx_lines",
+             line_items=True):
+    """A completed transaction with several items. `lines` is a list of
+    (price_id, quantity, subtotal_cents, discount_cents)."""
+    items, details = [], []
+    for pid, qty, sub, disc in lines:
+        items.append({"price": {"id": pid}, "quantity": qty})
+        details.append({"price_id": pid, "quantity": qty,
+                        "totals": {"subtotal": str(sub), "discount": str(disc),
+                                   "tax": "0", "total": str(sub - disc)}})
+    subtotal = sum(l[2] for l in lines)
+    discount = sum(l[3] for l in lines)
+    if total is None:
+        total = subtotal - discount + tax
+    totals = {"subtotal": str(subtotal), "discount": str(discount),
+              "tax": str(tax), "total": str(total), "currency_code": currency}
+    det = {"totals": totals}
+    if line_items:
+        det["line_items"] = details
+    return {"event_id": eid, "event_type": "transaction.completed",
+            "occurred_at": "2026-11-13T12:00:00Z",
+            "data": {"id": "txn_multi", "status": "completed",
+                     "customer_id": "ctm_1", "currency_code": currency,
+                     "items": items, "details": det,
+                     "custom_data": {paddle.METADATA_KEY: "user_1"}}}
+
+
+def adjustment_event(action="refund", status="approved", txn="txn_1",
+                     total=500, eid="ntf_adj_1", adj="adj_1"):
+    return {"event_id": eid, "event_type": "adjustment.created",
+            "occurred_at": "2026-11-14T12:00:00Z",
+            "data": {"id": adj, "action": action, "status": status,
+                     "transaction_id": txn, "customer_id": "ctm_1",
+                     "reason": "requested by customer", "currency_code": "USD",
+                     "totals": {"subtotal": str(total), "tax": "0",
+                                "total": str(total), "currency_code": "USD"}}}
+
+
+class TestWalletCreditIsWhatWasPaid(_WalletCase):
+    """The credit used to be the first item's price and nothing else: a
+    quantity of three loaded one, a second item loaded nothing, and a 50%
+    discount still loaded the full price. The total was logged, never read."""
+
+    def credited(self, event):
+        status, out = self.post(event)
+        self.assertEqual(status, 200, out)
+        return out, self.accounting.balance(self.app.conn, "user_1")
+
+    def test_quantity_is_counted(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 3, 1500, 0)]))
+        self.assertTrue(out["wallet"]["credited"], out)
+        self.assertEqual(bal, 15.0)
+
+    def test_every_wallet_item_is_counted(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 0),
+                                           (WALLET_10, 1, 1000, 0)]))
+        self.assertEqual(bal, 15.0)
+
+    def test_a_plan_item_beside_a_load_adds_nothing_to_the_wallet(self):
+        out, bal = self.credited(tx_lines([(READER_MONTH, 1, 500, 0),
+                                           (WALLET_5, 1, 500, 0)]))
+        self.assertEqual(bal, 5.0)
+
+    def test_a_discount_is_not_credited_as_money(self):
+        out, bal = self.credited(tx_lines([(WALLET_10, 1, 1000, 500)]))
+        self.assertEqual(bal, 5.0)
+
+    def test_a_full_discount_credits_nothing(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 500)]))
+        self.assertFalse(out["wallet"]["credited"], out)
+        self.assertEqual(bal, 0)
+
+    def test_tax_is_not_credited(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 0)], tax=100))
+        self.assertEqual(bal, 5.0)
+
+    def test_never_more_than_the_dollars_paid(self):
+        # No per-line detail, and a total below the list price: the total wins.
+        out, bal = self.credited(tx_lines([(WALLET_10, 1, 1000, 0)], total=300,
+                                          line_items=False))
+        self.assertEqual(bal, 3.0)
+
+
+class TestRefundsAreRecorded(_WalletCase):
+    """A refund or chargeback used to normalize to "ignore": the money went
+    back to the card and the wallet kept it, with no trace for support."""
+
+    def test_adjustment_normalizes(self):
+        ev = normalize_event(adjustment_event())
+        self.assertEqual(ev["kind"], "adjustment")
+        self.assertEqual(ev["adjustment"]["transaction_id"], "txn_1")
+        self.assertEqual(ev["adjustment"]["action"], "refund")
+        self.assertEqual(ev["adjustment"]["amount_cents"], 500)
+
+    def test_an_approved_refund_of_a_load_is_recorded_not_debited(self):
+        self.post(tx_event())
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        status, out = self.post(adjustment_event())
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["refund"]["recorded"], out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        rows = [r for r in self.accounting.ledger_entries(self.app.conn, "user_1")
+                if r["kind"] == "refund"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["delta"], 0)
+        self.assertIn("5.00", rows[0]["note"])
+        self.assertIn("txn_1", rows[0]["note"])
+        # Paddle sends adjustment.updated for the same adjustment later.
+        ev = adjustment_event(eid="ntf_adj_2")
+        ev["event_type"] = "adjustment.updated"
+        self.post(ev)
+        rows = [r for r in self.accounting.ledger_entries(self.app.conn, "user_1")
+                if r["kind"] == "refund"]
+        self.assertEqual(len(rows), 1)
+
+    def test_a_chargeback_is_recorded(self):
+        self.post(tx_event())
+        status, out = self.post(adjustment_event(action="chargeback",
+                                                 status="approved"))
+        self.assertTrue(out["refund"]["recorded"], out)
+
+    def test_a_pending_refund_records_nothing_yet(self):
+        self.post(tx_event())
+        status, out = self.post(adjustment_event(status="pending_approval"))
+        self.assertEqual(status, 200, out)
+        self.assertFalse(out["refund"]["recorded"], out)
+
+    def test_a_refund_of_something_that_was_not_a_load_is_left_alone(self):
+        status, out = self.post(adjustment_event(txn="txn_plan"))
+        self.assertEqual(status, 200, out)
+        self.assertFalse(out["refund"]["recorded"], out)

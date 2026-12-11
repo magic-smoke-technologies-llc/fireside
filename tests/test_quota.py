@@ -5,6 +5,8 @@ sharing discount. Two users holding the same book each bill its bytes. Sizes com
 from the recorded audio_bytes when present, else from the storage backend.
 """
 
+import contextlib
+import io
 import os
 import shutil
 import tempfile
@@ -110,6 +112,55 @@ class TestQuota(unittest.TestCase):
         row = self.conn.execute("SELECT text_bytes FROM chapters WHERE text_ref=?",
                                 (tref,)).fetchone()
         self.assertEqual(row["text_bytes"], 12)
+
+    def test_a_failing_size_is_not_answered_by_reading_the_blob(self):
+        """When size() errors the blob is not read as a fallback: that is the
+        whole-blob read the HEAD exists to avoid. The ref is counted as 0 for
+        this recount and reported in `unsized` rather than silently dropped."""
+        tref = self.store.put(b"x" * 12)
+        self._book("b1", "alice")
+        self._chapter("b1", 0, text_ref=tref)
+
+        class Flaky:
+            def __init__(self, inner):
+                self.inner, self.read = inner, []
+            def size(self, ref):
+                raise IOError("connection reset")
+            def get(self, ref):
+                self.read.append(ref)
+                return self.inner.get(ref)
+        flaky = Flaky(self.store)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            u = quota.usage(self.conn, flaky, "alice")
+        self.assertEqual(flaky.read, [], "a size question read the whole blob")
+        self.assertEqual(u["own_bytes"], 0)
+        self.assertEqual(u["unsized"], 1)
+        self.assertIn(tref, err.getvalue())
+        row = self.conn.execute("SELECT text_bytes FROM chapters WHERE text_ref=?",
+                                (tref,)).fetchone()
+        self.assertFalse(row["text_bytes"], "an unanswered size was recorded")
+
+    def test_a_backend_with_no_size_is_read_to_size_it(self):
+        tref = self.store.put(b"x" * 12)
+        self._book("b1", "alice")
+        self._chapter("b1", 0, text_ref=tref)
+
+        class NoSize:
+            def __init__(self, inner):
+                self.inner = inner
+            def get(self, ref):
+                return self.inner.get(ref)
+        u = quota.usage(self.conn, NoSize(self.store), "alice")
+        self.assertEqual(u["own_bytes"], 12)
+        self.assertEqual(u["unsized"], 0)
+
+    def test_an_absent_blob_is_zero_and_not_unsized(self):
+        self._book("b1", "alice")
+        self._chapter("b1", 0, text_ref="f" * 64)
+        u = quota.usage(self.conn, self.store, "alice")
+        self.assertEqual(u["own_bytes"], 0)
+        self.assertEqual(u["unsized"], 0)
 
     def test_renditions_are_billed_too(self):
         self._book("b1", "alice")

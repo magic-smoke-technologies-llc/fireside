@@ -169,8 +169,13 @@ class TestConnections(ConnBase):
         self.signup(u, "cat")
         self.post(u, "/connections/override", {"id": cid, "enabled": False})
         bid = self.post(admin, "/import", {"kind": "upload", "filename": "x.epub"})["book_id"]
+        # The user renders a book of their own. This used to send the admin's
+        # book id, which only worked because /render never asked whose book it
+        # was; it now answers 404 for that before the connection is looked at,
+        # and the switch-off is what this test is about.
+        mine = self.post(u, "/import", {"kind": "upload", "filename": "x.epub"})["book_id"]
         with self.assertRaises(urllib.error.HTTPError) as cm:
-            u.open(_req("/render", {"book": bid, "connection_id": cid, "voice": "vv"}, self.port))
+            u.open(_req("/render", {"book": mine, "connection_id": cid, "voice": "vv"}, self.port))
         self.assertEqual(cm.exception.code, 403)
         # the admin is untouched
         r = self.post(admin, "/render", {"book": bid, "connection_id": cid, "voice": "vv"})

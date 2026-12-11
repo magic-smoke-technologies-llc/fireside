@@ -15,7 +15,7 @@ import sqlite3
 import uuid
 
 from host.db import (now, savepoint, release_savepoint, exclusive,
-                     rollback_to_savepoint)
+                     rollback_to_savepoint, nested_transactions)
 
 _OPEN = ("reserved", "pending")        # reservation states still holding credits
 
@@ -60,6 +60,9 @@ def currency(conn, user_id):
     return (r["currency"] or "") if r else ""
 
 
+_unit_of = currency          # topup()'s `currency` argument shadows the name
+
+
 def absorbed(conn, user_id):
     """Ledger rows where a run cost more than we held and we ate the gap. The
     wallet history shows these with estimate vs final; anything else here is a
@@ -81,10 +84,35 @@ def available(conn, user_id):
     return balance(conn, user_id) - reserved_total(conn, user_id)
 
 
+class WrongUnit(ValueError):
+    """A credit in one unit for a wallet that holds the other.
+
+    Both units are live: a character wallet from before the dollar switch keeps
+    its characters (allowance.due follows the account's unit). There is no
+    exchange rate here to convert with, so the credit is refused and the caller
+    decides how to record it; see paymentapply.credit_once.
+    """
+
+    def __init__(self, user_id, held, wanted, amount):
+        self.user_id, self.held, self.wanted = user_id, held, wanted
+        self.amount = float(amount)
+        super().__init__("wallet of %s holds %s, cannot credit %s %s"
+                         % (user_id, held, _fmt(amount, wanted), wanted))
+
+
+def _fmt(amount, unit):
+    return ("%d" % round(float(amount))) if unit == "chars" else "%.2f" % float(amount)
+
+
 def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
     """Add credit. `entry_id` makes the credit idempotent: the ledger row's id is
     the primary key, so a second call with the same id raises IntegrityError
-    instead of paying twice (a retried webhook, a re-read of the same period)."""
+    instead of paying twice (a retried webhook, a re-read of the same period).
+
+    Raises WrongUnit, writing nothing, when the wallet holds a balance (or an
+    open reservation) in the other unit. This used to relabel the whole balance:
+    50,000 characters plus a $10 load became $50,010. An empty wallet takes the
+    new unit, since there is nothing left to misread."""
     # The ledger row and the balance move together or not at all. On SQLite a
     # savepoint makes that true (and, as in reserve(), undoes only this credit on
     # the shared connection). On MySQL, which runs autocommit, db.savepoint writes
@@ -97,6 +125,10 @@ def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
     with exclusive(conn):         # from SAVEPOINT to commit, no other thread's savepoint
         savepoint(conn, save)
         try:
+            held = _unit_of(conn, user_id)
+            if held and held != currency and (
+                    balance(conn, user_id) != 0 or reserved_total(conn, user_id) != 0):
+                raise WrongUnit(user_id, held, currency, amount)
             conn.execute("INSERT OR IGNORE INTO balances(user_id,currency,amount) "
                          "VALUES(?,?,0)", (user_id, currency))
             _entry(conn, user_id, "topup", float(amount), currency, None, None,
@@ -109,6 +141,19 @@ def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
         release_savepoint(conn, save)
         conn.commit()
     return balance(conn, user_id)
+
+
+def record_held(conn, user_id, entry_id, amount, unit, note):
+    """Put a payment we received but could not credit into the wallet history.
+
+    A zero-delta row: the balance does not move, but the buyer and support both
+    see the money arrived, in what unit and how much, and the row's id (the
+    payment's ledger id) stops a retry from posting it twice. Support settles
+    it by hand with adjust(). Not committed here; the caller commits.
+    """
+    _entry(conn, user_id, "held", 0.0, unit, None, None,
+           note or ("held %s %s" % (_fmt(amount, unit), unit)),
+           entry_id=entry_id)
 
 
 class BelowZero(Exception):
@@ -160,15 +205,27 @@ def reserve(conn, user_id, amount, currency="USD", job_id=None, note=""):
     with exclusive(conn):         # no other thread's savepoint between ours and the commit
         savepoint(conn, save)
         try:
-            avail = available(conn, user_id)
-            if avail < amount:
-                raise Insufficient("available %.4f < %.4f" % (avail, amount))
+            # The check and the hold are ONE statement. They used to be a read
+            # of available() and then an insert, which only db.exclusive held
+            # together, and that lock is per connection: two processes (two
+            # render jobs, two replicas) or MySQL's autocommit let both holds
+            # pass the same check and overdraw. A single INSERT ... SELECT is
+            # atomic on SQLite, and on InnoDB the SELECT half is a locking read
+            # of the balance and the open holds, so the second statement waits
+            # and then sees the first hold (or fails a deadlock), never both.
+            # FROM balances rather than a bare WHERE, which MySQL 5.7 rejects;
+            # no balance row means nothing to hold against.
             rid = uuid.uuid4().hex
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO reservations(id,user_id,amount,currency,state,job_id,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                "created_at,updated_at) SELECT ?,?,?,?,?,?,?,? FROM balances "
+                "WHERE user_id=? AND amount - (SELECT COALESCE(SUM(r.amount),0) "
+                "FROM reservations r WHERE r.user_id=? AND r.state IN (?,?)) >= ?",
                 (rid, user_id, amount, currency, "reserved", job_id or "", now(),
-                 now()))
+                 now(), user_id, user_id) + _OPEN + (amount,))
+            if cur.rowcount != 1:
+                avail = available(conn, user_id)
+                raise Insufficient("available %.4f < %.4f" % (avail, amount))
         except Exception:
             rollback_to_savepoint(conn, save)
             raise
@@ -178,7 +235,16 @@ def reserve(conn, user_id, amount, currency="USD", job_id=None, note=""):
 
 
 def settle(conn, res_id, report):
-    """Apply the plugin's report to a reservation. Returns the final state."""
+    """Apply the plugin's report to a reservation. Returns the final state.
+
+    The state change is the gate, not a read before it: a reservation moves
+    out of reserved/pending only by an UPDATE conditioned on it still being
+    open, and only the caller whose UPDATE changed the row debits. It used to
+    read the state and then debit, which db.exclusive kept honest between
+    threads on one connection but not between two processes (a render job and
+    the request that started it, two replicas): both read "reserved", both
+    debited, and a release landing in the gap was charged anyway.
+    """
     res = _get(conn, res_id)
     if res["state"] not in _OPEN:
         return res["state"]                      # already terminal; no double apply
@@ -186,12 +252,34 @@ def settle(conn, res_id, report):
     cost = getattr(report, "cost", None)
     currency = getattr(report, "currency", "") or res["currency"]
     if charge == "charged" and cost is not None:
-        _debit(conn, res["user_id"], float(cost), currency, res)
-        _set_state(conn, res_id, "settled")
-        conn.commit()
+        save = "settle_" + uuid.uuid4().hex[:12]
+        with exclusive(conn):
+            savepoint(conn, save)
+            try:
+                if not _claim_state(conn, res_id, "settled"):
+                    release_savepoint(conn, save)
+                    return _get(conn, res_id)["state"]   # someone else ended it
+                try:
+                    _debit(conn, res["user_id"], float(cost), currency, res)
+                except Exception:
+                    if not nested_transactions(conn):
+                        # No savepoint to undo the claim (MySQL autocommit): put
+                        # the run back to open so a retry can charge it, rather
+                        # than leaving it settled and never paid for.
+                        conn.execute(
+                            "UPDATE reservations SET state=?,updated_at=? "
+                            "WHERE id=? AND state='settled'",
+                            (res["state"], now(), res_id))
+                    raise
+            except Exception:
+                rollback_to_savepoint(conn, save)
+                raise
+            release_savepoint(conn, save)
+            conn.commit()
         return "settled"
     # unknown or pending: hold the reservation, visibly pending
-    _set_state(conn, res_id, "pending")
+    if not _claim_state(conn, res_id, "pending"):
+        return _get(conn, res_id)["state"]
     conn.commit()
     return "pending"
 
@@ -229,6 +317,16 @@ def _get(conn, res_id):
     if not r:
         raise KeyError("no reservation %s" % res_id)
     return dict(r)
+
+
+def _claim_state(conn, res_id, state):
+    """Move an OPEN reservation to `state`. True only for the caller whose
+    statement changed it; one that lost the race to another process gets
+    False and must not act on the reservation."""
+    cur = conn.execute(
+        "UPDATE reservations SET state=?,updated_at=? WHERE id=? AND state IN (?,?)",
+        (state, now(), res_id) + _OPEN)
+    return cur.rowcount == 1
 
 
 def _set_state(conn, res_id, state):

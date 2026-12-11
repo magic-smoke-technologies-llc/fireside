@@ -59,18 +59,27 @@ class Host:
     def storage_backend(self, wanted=None):
         """Which storage plugin this box actually uses.
 
-        An unknown or unconfigured backend falls back to local so the box still
-        comes up; local is the reference and the default everywhere. Shared by
-        the HTTP host and by a render job in its own process, because the worker
-        has to write audio where the reader will look for it.
+        Nothing asked for means local, the reference and the default. Asking for
+        a backend by name (the argument or $FIRESIDE_STORAGE) and not getting it
+        is an error, not a fallback: on a hosted container local is ephemeral
+        disk, so a typo or a missing credential would quietly write every
+        audiobook somewhere the next deploy erases. Shared by the HTTP host and
+        by a render job in its own process, because the worker has to write
+        audio where the reader will look for it.
         """
         want = wanted or os.environ.get("FIRESIDE_STORAGE") or "local"
+        if want == "local":
+            return want      # the default; a box with no storage plugin still boots
         if want not in self.storage:
-            want = "local"
-        elif want != "local":
-            obj = self.storage[want].obj
-            if hasattr(obj, "configured") and not obj.configured:
-                want = "local"
+            raise PluginError(
+                f"storage backend {want!r} was asked for but is not installed "
+                f"(have: {', '.join(sorted(self.storage)) or 'none'})")
+        obj = self.storage[want].obj
+        if hasattr(obj, "configured") and not obj.configured:
+            raise PluginError(
+                f"storage backend {want!r} was asked for but is not "
+                f"configured; set its credentials or unset FIRESIDE_STORAGE "
+                f"to use local disk")
         return want
 
     def health(self):
