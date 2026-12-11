@@ -497,12 +497,21 @@ class TestBookPageConvert(unittest.TestCase):
                          ["image/gif", "image/jpeg", "image/png", "image/webp"])
 
     def test_cover_upload_shows_the_servers_refusal(self):
-        # A 415 from the server must reach the person, not vanish: the upload
-        # handler hands any failure to fail(), which prints the server's text.
+        # A 415 from the server must reach the person, not vanish. The settings
+        # dialog is a modal (z-index 90) above the ribbon, the toasts and #err,
+        # so fail() alone draws behind it: the refusal has to be written inside
+        # the dialog as well.
         html = self._html()
+        dlg = html[html.index('id="settingsdlg"'):]
+        self.assertIn('id="scovnote"', dlg[:dlg.index('id="srmallbtn"')])
         h = html[html.index("$('#scovfile').onchange"):]
         h = h[:h.index("$('#scovautobtn')")]
-        self.assertIn("catch (err) { fail(err); }", h)
+        self.assertIn("coverFail(err)", h)
+        self.assertIn("function coverFail", html)
+        fn = html[html.index("function coverFail"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertIn("errorText(err)", fn)
+        self.assertIn("#scovnote", fn)
 
     def test_book_page_has_book_settings_panel(self):
         # one settings panel holds the metadata and the cover controls; the
