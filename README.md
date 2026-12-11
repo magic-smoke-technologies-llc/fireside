@@ -142,8 +142,8 @@ also just copy the folder.
 
 ## Backends
 
-State lives in SQLite under `FIRESIDE_DATA` by default: nothing to install, one
-file to back up. Point it at MySQL or MariaDB when the data should live
+State lives in SQLite under `FIRESIDE_DATA` by default: nothing to install (see
+[Backups](#backups) for how to copy it safely). Point it at MySQL or MariaDB when the data should live
 somewhere else:
 
     FIRESIDE_DB_TYPE=mysql
@@ -153,6 +153,41 @@ The engine and the connection are independent variables; leave both unset to
 stay on the default SQLite file. Storage defaults to the local disk and can be
 swapped for Azure blob through the storage plugin. Both defaults together are a
 fully functional server: every extra backend is optional.
+
+## Backups
+
+Everything lives under `FIRESIDE_DATA`: the SQLite file (`fireside.db`) and the
+audio blobs (`blobs/`). Do not just `cp` the database while the server runs: a
+live SQLite file can be copied half-written. Use the backup tool, which takes a
+consistent snapshot with SQLite's online backup API and copies the blobs after
+it, while the server keeps running:
+
+    docker compose exec fireside python3 tools/backup.py backup --out /data/backups
+    # or without Docker:  python3 tools/backup.py backup --data ./data --out ./backups
+
+That writes `fireside-backup-<UTC timestamp>/` (database, blobs, `MANIFEST.json`).
+Copy it off the machine; a backup in the same volume is not a backup.
+
+To restore, stop the server first. With Docker (the tool runs as the app user, so
+the restored files are writable by the app; `--force` is needed here because
+`/data` already holds the old database and the backups folder):
+
+    docker compose stop fireside
+    docker compose run --rm fireside python3 tools/backup.py restore /data/backups/fireside-backup-20260101T030405Z --data /data --force
+    docker compose start fireside
+
+Without Docker:
+
+    python3 tools/backup.py restore ./backups/fireside-backup-20260101T030405Z --data ./data
+
+It refuses a data directory that already has anything in it unless `--force`,
+which replaces the database and the blob store (other files are left alone). The
+backup is integrity-checked before anything is removed, so a damaged backup
+cannot cost you the data you have.
+
+Not covered, and the tool says so instead of pretending: with MySQL/MariaDB use
+`mysqldump --single-transaction`; with Azure blob storage use blob versioning or
+container snapshots. Exit status is 3 when part of a backup was left out.
 
 ## The old single-file reader
 
