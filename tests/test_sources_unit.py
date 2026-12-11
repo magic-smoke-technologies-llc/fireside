@@ -185,7 +185,9 @@ class TestFetchScope(unittest.TestCase):
     def test_cookie_goes_only_to_declared_hosts(self):
         seen = {}
 
-        def fake(url, headers, limit, timeout, opts):
+        # Backends now also take cookie_for= (the per-hop credential scope);
+        # this fake follows no redirects, so it ignores it.
+        def fake(url, headers, limit, timeout, opts, cookie_for=None):
             seen["cookie"] = headers.get("Cookie")
             seen["ua"] = headers.get("User-Agent")
             return "ok"
@@ -206,7 +208,9 @@ class TestFetchScope(unittest.TestCase):
     def test_session_key_is_a_cookie_too(self):
         seen = {}
 
-        def fake(url, headers, limit, timeout, opts):
+        # Backends now also take cookie_for= (the per-hop credential scope);
+        # this fake follows no redirects, so it ignores it.
+        def fake(url, headers, limit, timeout, opts, cookie_for=None):
             seen["cookie"] = headers.get("Cookie")
             return "ok"
 
@@ -222,7 +226,9 @@ class TestFetchScope(unittest.TestCase):
     def test_transport_headers_and_retries(self):
         calls = {"n": 0}
 
-        def flaky(url, headers, limit, timeout, opts):
+        # Backends now also take cookie_for= (the per-hop credential scope);
+        # this fake follows no redirects, so it ignores it.
+        def flaky(url, headers, limit, timeout, opts, cookie_for=None):
             calls["n"] += 1
             if calls["n"] < 2:
                 raise RuntimeError("525")
@@ -237,7 +243,7 @@ class TestFetchScope(unittest.TestCase):
                                           "backoff": 0})
             self.assertEqual(out, "h:done")
             self.assertEqual(calls["n"], 2)
-            _backends.BACKENDS["plain"] = lambda *a: (_ for _ in ()).throw(RuntimeError("down"))
+            _backends.BACKENDS["plain"] = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
             with self.assertRaises(RuntimeError):
                 _fetch.fetch("https://e.com/x", transport={"retries": 1})
         finally:

@@ -83,6 +83,7 @@ class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def opener():
-    """A urllib opener whose every redirect hop is checked."""
-    return urllib.request.build_opener(_GuardedRedirects())
+def opener(*handlers):
+    """A urllib opener whose every redirect hop is checked, plus any extra
+    `handlers` a caller needs on every hop too."""
+    return urllib.request.build_opener(_GuardedRedirects(), *handlers)
