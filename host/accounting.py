@@ -15,7 +15,7 @@ import sqlite3
 import uuid
 
 from host.db import (now, savepoint, release_savepoint, exclusive,
-                     rollback_to_savepoint)
+                     rollback_to_savepoint, nested_transactions)
 
 _OPEN = ("reserved", "pending")        # reservation states still holding credits
 
@@ -205,15 +205,27 @@ def reserve(conn, user_id, amount, currency="USD", job_id=None, note=""):
     with exclusive(conn):         # no other thread's savepoint between ours and the commit
         savepoint(conn, save)
         try:
-            avail = available(conn, user_id)
-            if avail < amount:
-                raise Insufficient("available %.4f < %.4f" % (avail, amount))
+            # The check and the hold are ONE statement. They used to be a read
+            # of available() and then an insert, which only db.exclusive held
+            # together, and that lock is per connection: two processes (two
+            # render jobs, two replicas) or MySQL's autocommit let both holds
+            # pass the same check and overdraw. A single INSERT ... SELECT is
+            # atomic on SQLite, and on InnoDB the SELECT half is a locking read
+            # of the balance and the open holds, so the second statement waits
+            # and then sees the first hold (or fails a deadlock), never both.
+            # FROM balances rather than a bare WHERE, which MySQL 5.7 rejects;
+            # no balance row means nothing to hold against.
             rid = uuid.uuid4().hex
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO reservations(id,user_id,amount,currency,state,job_id,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                "created_at,updated_at) SELECT ?,?,?,?,?,?,?,? FROM balances "
+                "WHERE user_id=? AND amount - (SELECT COALESCE(SUM(r.amount),0) "
+                "FROM reservations r WHERE r.user_id=? AND r.state IN (?,?)) >= ?",
                 (rid, user_id, amount, currency, "reserved", job_id or "", now(),
-                 now()))
+                 now(), user_id, user_id) + _OPEN + (amount,))
+            if cur.rowcount != 1:
+                avail = available(conn, user_id)
+                raise Insufficient("available %.4f < %.4f" % (avail, amount))
         except Exception:
             rollback_to_savepoint(conn, save)
             raise
@@ -223,7 +235,16 @@ def reserve(conn, user_id, amount, currency="USD", job_id=None, note=""):
 
 
 def settle(conn, res_id, report):
-    """Apply the plugin's report to a reservation. Returns the final state."""
+    """Apply the plugin's report to a reservation. Returns the final state.
+
+    The state change is the gate, not a read before it: a reservation moves
+    out of reserved/pending only by an UPDATE conditioned on it still being
+    open, and only the caller whose UPDATE changed the row debits. It used to
+    read the state and then debit, which db.exclusive kept honest between
+    threads on one connection but not between two processes (a render job and
+    the request that started it, two replicas): both read "reserved", both
+    debited, and a release landing in the gap was charged anyway.
+    """
     res = _get(conn, res_id)
     if res["state"] not in _OPEN:
         return res["state"]                      # already terminal; no double apply
@@ -231,12 +252,34 @@ def settle(conn, res_id, report):
     cost = getattr(report, "cost", None)
     currency = getattr(report, "currency", "") or res["currency"]
     if charge == "charged" and cost is not None:
-        _debit(conn, res["user_id"], float(cost), currency, res)
-        _set_state(conn, res_id, "settled")
-        conn.commit()
+        save = "settle_" + uuid.uuid4().hex[:12]
+        with exclusive(conn):
+            savepoint(conn, save)
+            try:
+                if not _claim_state(conn, res_id, "settled"):
+                    release_savepoint(conn, save)
+                    return _get(conn, res_id)["state"]   # someone else ended it
+                try:
+                    _debit(conn, res["user_id"], float(cost), currency, res)
+                except Exception:
+                    if not nested_transactions(conn):
+                        # No savepoint to undo the claim (MySQL autocommit): put
+                        # the run back to open so a retry can charge it, rather
+                        # than leaving it settled and never paid for.
+                        conn.execute(
+                            "UPDATE reservations SET state=?,updated_at=? "
+                            "WHERE id=? AND state='settled'",
+                            (res["state"], now(), res_id))
+                    raise
+            except Exception:
+                rollback_to_savepoint(conn, save)
+                raise
+            release_savepoint(conn, save)
+            conn.commit()
         return "settled"
     # unknown or pending: hold the reservation, visibly pending
-    _set_state(conn, res_id, "pending")
+    if not _claim_state(conn, res_id, "pending"):
+        return _get(conn, res_id)["state"]
     conn.commit()
     return "pending"
 
@@ -274,6 +317,16 @@ def _get(conn, res_id):
     if not r:
         raise KeyError("no reservation %s" % res_id)
     return dict(r)
+
+
+def _claim_state(conn, res_id, state):
+    """Move an OPEN reservation to `state`. True only for the caller whose
+    statement changed it; one that lost the race to another process gets
+    False and must not act on the reservation."""
+    cur = conn.execute(
+        "UPDATE reservations SET state=?,updated_at=? WHERE id=? AND state IN (?,?)",
+        (state, now(), res_id) + _OPEN)
+    return cur.rowcount == 1
 
 
 def _set_state(conn, res_id, state):
