@@ -202,6 +202,32 @@ class RetryAndCancel(unittest.TestCase):
         self.assertEqual(j["status"], "cancelled")
         self.assertIn("cancel", j["error"].lower())
 
+    def test_cancelling_a_job_not_run_here_leaves_no_registry_entry(self):
+        # A render job in its own process never releases a token in this one, so
+        # a cancel for it must not park one.
+        before = dict(jobs._CANCELS)
+        jobs.request_cancel("job-in-another-process")
+        self.assertEqual(jobs._CANCELS, before)
+        self.assertFalse(jobs.is_cancelled("job-in-another-process"))
+
+    def test_a_finished_render_leaves_no_registry_entry(self):
+        jid = jobs.start_job(self.conn, "u1", self.bid, "fake", "v1", "", total=3,
+                             status="queued")
+        jobs.render_book(self.conn, self.storage, FakeSpeech(), "u1", self.bid,
+                         voice="v1", job_id=jid)
+        self.assertNotIn(jid, jobs._CANCELS)
+
+    def test_a_cancel_before_the_worker_starts_still_stops_it(self):
+        jid = jobs.start_job(self.conn, "u1", self.bid, "fake", "v1", "", total=3,
+                             status="queued")
+        jobs.request_cancel(jid)            # no token yet: a no-op
+        self.conn.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (jid,))
+        self.conn.commit()
+        jobs.render_book(self.conn, self.storage, FakeSpeech(), "u1", self.bid,
+                         voice="v1", job_id=jid)
+        self.assertEqual(jobs.job(self.conn, jid)["status"], "cancelled")
+        self.assertNotIn(jid, jobs._CANCELS)
+
     def test_start_job_can_be_queued(self):
         jid = jobs.start_job(self.conn, "u1", self.bid, "fake", "v1", "", total=3,
                              status="queued")
