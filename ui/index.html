@@ -2251,7 +2251,7 @@ if ($('#wsubtabs')) document.querySelectorAll('#wsubtabs button').forEach(b => b
   list.forEach(l => {
     const o = document.createElement('option');
     o.value = l.code; o.selected = l.code === I.locale;
-    o.textContent = l.dir === 'rtl' ? l.name + ' (RTL)' : l.name;
+    o.textContent = l.dir === 'rtl' ? T('{name} (RTL)', { name: l.name }) : l.name;
     sel.append(o);
   });
   sel.onchange = () => I.setLocale(sel.value);
