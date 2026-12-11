@@ -1975,6 +1975,12 @@ const jpostIdem = (p, o) => api(p, { method: 'POST',
   headers: { 'Content-Type': 'application/json', 'Idempotency-Key': newIdem() },
   body: JSON.stringify(o) });
 
+// Counted nouns and the shared-connection label are whole sentences per form, so
+// a translator never has to glue fragments together.
+const nChapters = n => n === 1 ? T('1 chapter') : T('{n} chapters', { n });
+const nBooks = n => n === 1 ? T('1 book') : T('{n} books', { n });
+const provLabel = c => (c.label || c.provider) + (c.system ? ' ' + T('(shared)') : '');
+
 // A refusal that carries numbers is a different sentence from one that does not.
 // "insufficient balance" leaves a reader stuck; "needs 41,200, you have 12,400"
 // tells them what to do about it. The server sends the numbers, this formats them.
@@ -2024,7 +2030,7 @@ function toast(kind, text) {
   if (kind === 'bad') t.setAttribute('role', 'alert');
   const s = document.createElement('span'); s.textContent = text; t.append(s);
   const x = document.createElement('button'); x.type = 'button'; x.className = 'x';
-  x.textContent = '×'; x.title = 'Dismiss'; x.setAttribute('aria-label', 'Dismiss');
+  x.textContent = '×'; x.title = T('Dismiss'); x.setAttribute('aria-label', T('Dismiss'));
   x.onclick = () => t.remove(); t.append(x);
   $('#toasts').append(t);
   // An error is the only copy of what went wrong, so it stays until it is
@@ -2276,7 +2282,7 @@ function providerShortName(p) {
 }
 function providerButton(p, start) {
   const name = providerShortName(p);
-  const label = 'Continue with ' + (p.label || name);
+  const label = T('Continue with {name}', { name: p.label || name });
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'ssotile';
   b.title = label; b.setAttribute('aria-label', label);
@@ -2488,7 +2494,7 @@ function renderSources() {
       const inp = document.createElement('input');
       inp.type = f.sensitive ? 'password' : 'text';
       inp.dataset.src = s.id; inp.dataset.field = f.name;
-      inp.placeholder = f.placeholder || (f.sensitive ? (f.set ? '\u2022\u2022\u2022\u2022\u2022\u2022 saved' : 'not set') : '');
+      inp.placeholder = f.placeholder || (f.sensitive ? (f.set ? T('\u2022\u2022\u2022\u2022\u2022\u2022 saved') : T('not set')) : '');
       wrap.append(inp);
       if (f.help) { const hh = document.createElement('div'); hh.className = 'hint'; hh.textContent = f.help; wrap.append(hh); }
     });
@@ -2533,7 +2539,7 @@ function renderConns() {
     const head = document.createElement('div'); head.className = 'connhead';
     const t = document.createElement('div'); t.className = 'conntitle'; t.textContent = c.label || c.provider;
     const badge = document.createElement('span'); badge.className = 'badge';
-    badge.textContent = c.system ? 'Shared' : 'Yours'; head.append(t, badge);
+    badge.textContent = c.system ? T('Shared') : T('Yours'); head.append(t, badge);
     if (c.system) {
       const w = document.createElement('label'); w.className = 'useme';
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = c.enabled !== false;
@@ -2548,23 +2554,23 @@ function renderConns() {
       const inp = document.createElement('input'); inp.type = f.sensitive ? 'password' : 'text';
       inp.dataset.field = f.name; inp.dataset.conn = c.id;
       if (c.system && !c.editable) inp.dataset.override = '1';
-      if (f.sensitive) inp.placeholder = f.set ? '•••••• saved' : 'not set';
+      if (f.sensitive) inp.placeholder = f.set ? T('•••••• saved') : T('not set');
       else inp.value = f.value || '';
       card.append(inp);
     });
     const row = document.createElement('div'); row.className = 'connrow';
     if (c.editable) {
-      const sv = document.createElement('button'); sv.className = 'btn'; sv.type = 'button'; sv.textContent = 'Save';
+      const sv = document.createElement('button'); sv.className = 'btn'; sv.type = 'button'; sv.textContent = T('Save');
       sv.onclick = () => saveConn(c, card); row.append(sv);
       if (AUTH.admin) {
         const sh = document.createElement('button'); sh.className = 'btn quiet'; sh.type = 'button';
-        sh.textContent = c.system ? 'Stop sharing' : 'Share';
+        sh.textContent = c.system ? T('Stop sharing') : T('Share');
         sh.onclick = async () => { busy(sh.textContent + '\u2026');
           try { await jpost('/connections', { id: c.id, scope: c.system ? 'personal' : 'system' });
             await loadConnections(); idle(c.system ? 'No longer shared.' : 'Shared with everyone.'); } catch (e) { fail(e); } };
         row.append(sh);
       }
-      const rm = document.createElement('button'); rm.className = 'btn quiet'; rm.type = 'button'; rm.textContent = 'Remove';
+      const rm = document.createElement('button'); rm.className = 'btn quiet'; rm.type = 'button'; rm.textContent = T('Remove');
       rm.onclick = async () => { if (!confirm('Remove ' + (c.label || c.provider) + '?')) return;
         try { await jpost('/connections/delete', { id: c.id }); await loadConnections(); idle('Removed.'); } catch (e) { fail(e); } };
       row.append(rm);
@@ -2601,7 +2607,7 @@ function renderDefaultPicker() {
   const sel = $('#dconn'); if (!sel) return;
   sel.innerHTML = '';
   CONNS.filter(c => c.enabled !== false).forEach(c => { const o = document.createElement('option'); o.value = c.id;
-    o.textContent = (c.label || c.provider) + (c.system ? ' (shared)' : ''); sel.append(o); });
+    o.textContent = provLabel(c); sel.append(o); });
   if (PREFS.default_connection_id && CONNS.some(c => c.id === PREFS.default_connection_id)) sel.value = PREFS.default_connection_id;
   else if (CONNS.length) sel.value = CONNS[0].id;
 }
@@ -2628,7 +2634,7 @@ function renderAddFields() { const box = $('#cfields'); box.innerHTML = '';
   providerFields($('#cprovider').value).filter(f => f.shown !== false).forEach(f => {
     const lab = document.createElement('label'); lab.textContent = f.label || f.name;
     const inp = document.createElement('input'); inp.type = f.kind === 'password' ? 'password' : 'text';
-    inp.dataset.field = f.name; inp.placeholder = f.kind === 'password' ? '(secret)' : (f.default || '');
+    inp.dataset.field = f.name; inp.placeholder = f.kind === 'password' ? T('(secret)') : (f.default || '');
     box.append(lab, inp);
     if (f.help) { const h = document.createElement('div'); h.className = 'hint'; h.textContent = f.help; box.append(h); } }); }
 $('#csave').onclick = async () => {
@@ -2706,7 +2712,7 @@ function pronRow(frm, to, scope) {
   const a = document.createElement('input'); a.value = frm || ''; a.placeholder = T('word in the text'); a.style.flex = '1 1 0';
   const b = document.createElement('input'); b.value = to || ''; b.placeholder = T('how it should sound'); b.style.flex = '1.4 1 0';
   const s = scopeSelect(scope || '');
-  const t = document.createElement('button'); t.type = 'button'; t.className = 'btn quiet'; t.textContent = 'Test';
+  const t = document.createElement('button'); t.type = 'button'; t.className = 'btn quiet'; t.textContent = T('Test');
   t.onclick = () => { collectPron(); testPron(b.value || a.value); };
   const x = document.createElement('button'); x.type = 'button'; x.className = 'btn quiet'; x.textContent = '\u2715';
   x.onclick = () => { row.remove(); collectPron(); };
@@ -2921,7 +2927,7 @@ async function showPronImpact(manual, all) {
   catch (e) { $('#pronmsg').textContent += '  Words saved. (Could not check which chapters need re-encoding: ' + String(e && e.message ? e.message : e) + ')'; return; }
   PRONIMPACT = im;
   if (!im || !im.chapters_affected) {
-    if (manual) $('#pronmsg').textContent = 'Nothing to redo. All of your audio already matches your words.';
+    if (manual) $('#pronmsg').textContent = T('Nothing to redo. All of your audio already matches your words.');
     return;
   }
   const n = im.chapters_affected, m = im.books_affected, wide = all || !bid;
@@ -2929,11 +2935,10 @@ async function showPronImpact(manual, all) {
   const t = secs < 1 ? 'under a second'
     : secs < 90 ? (Math.max(1, Math.round(secs)) + 's')
     : (Math.round(secs / 60) + ' min');
-  $('#pimsg').textContent = n + ' chapter' + (n === 1 ? '' : 's')
-    + ' in ' + m + ' book' + (m === 1 ? '' : 's')
-    + (wide ? ' (' + T('all your books') + ')' : ' (' + ((book && book.id === bid ? book.title : '') || 'this book') + ')')
-    + ' already have audio this change makes wrong. Only the affected chunks'
-    + ' re-encode, about ' + t + ' of new audio. Re-encode those?';
+  $('#pimsg').textContent = T('{chapters} in {books} ({where}) already have audio this change makes wrong. Only the affected chunks re-encode, about {t} of new audio. Re-encode those?', {
+    chapters: nChapters(n), books: nBooks(m),
+    where: wide ? T('all your books') : ((book && book.id === bid ? book.title : '') || T('this book')),
+    t });
   $('#piall').hidden = wide;
   const box = $('#pilist'); box.innerHTML = '';
   let any = false;
@@ -2945,12 +2950,11 @@ async function showPronImpact(manual, all) {
       : (Math.round(est / 60) + ' min');
     const row = document.createElement('div');
     row.className = 'small';
-    row.textContent = b.title + ' - ' + r.chapters.length + ' chapter'
-      + (r.chapters.length === 1 ? '' : 's')
-      + (r.voice ? (' in "' + (r.voice_label || r.voice) + '"') : '')
-      + '  (~' + estTxt + ' to make)'
-      + (conn ? '' : '  (no live connection for ' + (r.provider || 'this server')
-                   + ' - open the book to convert)');
+    row.textContent = b.title + ' - ' + nChapters(r.chapters.length)
+      + (r.voice ? ' ' + T('in "{voice}"', { voice: r.voice_label || r.voice }) : '')
+      + '  ' + T('(~{est} to make)', { est: estTxt })
+      + (conn ? '' : '  ' + T('(no live connection for {provider} - open the book to convert)',
+                              { provider: r.provider || T('this server') }));
     box.append(row);
   }));
   $('#pigo').disabled = !any;
@@ -2961,7 +2965,7 @@ $('#pilater').onclick = () => {
   $('#pronimpactdlg').hidden = true;
   // The dialog is re-openable: say so, so Later does not look like a dead end.
   $('#pronmsg').textContent = $('#pimsg').textContent.split('.')[0]
-    + '.  Press "Check audio" to go back to this list.';
+    + '.  ' + T('Press "Check audio" to go back to this list.');
 };
 $('#pigo').onclick = reencodePronImpact;
 async function reencodePronImpact() {
@@ -3013,11 +3017,11 @@ async function loadPasswordPanel() {
   const have = PWHAS !== false;
   cur.disabled = !have; cur.value = '';
   $('#pwcurrentrow').style.opacity = have ? '1' : '.55';
-  cur.title = have ? '' : 'You sign in with Google or SimpleLogin, so there is no password to confirm.';
+  cur.title = have ? '' : T('You sign in with Google or SimpleLogin, so there is no password to confirm.');
   nameRow.hidden = have;
   sub.textContent = have
-    ? 'Change the password you sign in with. Saving signs out every other device.'
-    : 'You sign in with a social login. Set a password here and you can sign in with a name and password too.';
+    ? T('Change the password you sign in with. Saving signs out every other device.')
+    : T('You sign in with a social login. Set a password here and you can sign in with a name and password too.');
   $('#pwmsg').textContent = '';
   $('#pwnew').value = ''; $('#pwnew2').value = ''; $('#pwusername').value = '';
 }
@@ -3036,8 +3040,8 @@ if ($('#pwsave')) $('#pwsave').onclick = async () => {
     PWHAS = true;
     idle(T('Password saved. Other devices were signed out.'));
     await loadPasswordPanel();
-    $('#pwmsg').textContent = 'Saved. Sign in with the name "' + (d.username || uname)
-      + '" and your new password.';
+    $('#pwmsg').textContent = T('Saved. Sign in with the name "{name}" and your new password.',
+      { name: d.username || uname });
   } catch (e) { msg.textContent = ''; fail(e); }
 };
 
@@ -3074,7 +3078,7 @@ async function loadLinked() {
     const name = document.createElement('div'); name.style.flex = '1 1 0'; name.textContent = p.label;
     const on = linked.includes(p.id);
     const b = document.createElement('button'); b.type = 'button'; b.className = 'btn quiet';
-    b.textContent = on ? 'Connected' : 'Link ' + p.label;
+    b.textContent = on ? T('Connected') : T('Link {name}', { name: p.label });
     b.disabled = !!on;
     b.onclick = () => socialStart(p.start + (p.start.includes('?') ? '&' : '?') + 'link=1');
     row.append(name, b); box.append(row);
@@ -3104,7 +3108,7 @@ async function loadSessions() {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:10px;margin-top:8px';
     const name = document.createElement('div'); name.style.flex = '1 1 0';
-    const t1 = document.createElement('div'); t1.textContent = s.label || 'Device';
+    const t1 = document.createElement('div'); t1.textContent = s.label || T('Device');
     const t2 = document.createElement('div'); t2.className = 'small';
     t2.textContent = T('last used {when}', { when: _agoUnix(s.last_seen) })
       + (s.provider ? ' · ' + T('signed in with {provider}', { provider: s.provider }) : '') + (s.ip ? ' · ' + s.ip : '');
@@ -3923,9 +3927,9 @@ function drawChip(d) {
   // Red only when voice is for sale here: nobody is selling and you still have
   // none is not a problem, a metered voice is just not an option yet.
   c.classList.toggle('zero', avail <= 0 && !!d.sale);
-  c.title = avail > 0 ? 'Credit left \u00b7 opens your wallet'
-    : d.sale ? 'No credit left \u00b7 a metered render will be refused'
-    : 'No credit here \u00b7 nothing is being sold, and your own voice servers are not metered';
+  c.title = avail > 0 ? T('Credit left \u00b7 opens your wallet')
+    : d.sale ? T('No credit left \u00b7 a metered render will be refused')
+    : T('No credit here \u00b7 nothing is being sold, and your own voice servers are not metered');
 }
 let _balAt = 0;
 async function refreshBalance() {
@@ -4666,7 +4670,7 @@ async function revokeSessions(others, allUsers) {
                 : T('Signed out of every device. Please sign in again.'));
     if (!others && !allUsers) { setTimeout(() => location.reload(), 900); return; }
     loadSessions();
-  } catch (e) { $('#sessmsg').textContent = e.message || 'could not sign out'; }
+  } catch (e) { $('#sessmsg').textContent = e.message || T('could not sign out'); }
 }
 if ($('#sessothers')) $('#sessothers').onclick = () => revokeSessions(true);
 if ($('#sessall')) $('#sessall').onclick = () => {
@@ -4700,10 +4704,10 @@ function twofaShow(mode, onDone) {
   $('#twofaenrol').hidden = mode !== 'enroll';
   $('#twofacancel').hidden = mode === 'enroll';
   $('#twofatitle').textContent = mode === 'enroll'
-    ? 'Turn on two-factor' : 'One more step';
+    ? T('Turn on two-factor') : T('One more step');
   $('#twofasub').textContent = mode === 'enroll'
     ? T('Type the key below into your authenticator app (Google Authenticator, Authy, 1Password), then enter the six digits it shows.')
-    : 'Your password was right. Now the six-digit code from your authenticator app.';
+    : T('Your password was right. Now the six-digit code from your authenticator app.');
   $('#twofaerr').textContent = '';
   $('#twofago').hidden = false; $('#twofainput').hidden = false;
   $('#twofainput').value = ''; $('#twofareco').value = '';
@@ -4790,19 +4794,19 @@ async function loadTwofa() {
   $('#twofaon').hidden = !on;
   $('#twofamessage').textContent = '';
   if (on) {
-    box.textContent = 'On. ' + (st.recovery_left || 0) + ' recovery code(s) left.'
-      + (st.required ? ' Administrator accounts must keep this on.' : '');
+    box.textContent = T('On. {n} recovery code(s) left.', { n: st.recovery_left || 0 })
+      + (st.required ? ' ' + T('Administrator accounts must keep this on.') : '');
   } else if (st.deferred) {
     box.textContent = T('Off. This is the only account on this server, so nothing forces it yet. Turn it on and every login asks for a code; once a second account exists, it is required.');
   } else if (st.required) {
     box.textContent = T('Required for this account: an administrator always carries a second factor.');
   } else {
-    box.textContent = 'Off.';
+    box.textContent = T('Off.');
   }
   const offBtn = $('#twofaoffbtn');
   if (offBtn) {
     offBtn.disabled = !!st.required;
-    offBtn.textContent = st.required ? 'Required for administrators' : 'Turn off two-factor';
+    offBtn.textContent = st.required ? T('Required for administrators') : T('Turn off two-factor');
   }
 }
 // One code input serves three buttons (change, new codes, turn off), so the
@@ -4818,26 +4822,26 @@ function twofaNeedCode(action) {
   const code = twofaCurrentCode();
   if (code.length === 6) return code;
   $('#twofamessage').textContent = code
-    ? 'That is ' + code.length + ' digit(s); a code is six digits.'
-    : 'Type the six-digit code from your current app above, then press ' + action + '.';
+    ? T('That is {n} digit(s); a code is six digits.', { n: code.length })
+    : T('Type the six-digit code from your current app above, then press {action}.', { action });
   try { $('#twofacode').focus(); } catch (_) {}
   return '';
 }
 if ($('#twofastart')) $('#twofastart').onclick = () => {
-  twofaEnrollStart().catch(e => { $('#twofamessage').textContent = e.message || 'could not start'; });
+  twofaEnrollStart().catch(e => { $('#twofamessage').textContent = e.message || T('could not start'); });
 };
 if ($('#twofachange')) $('#twofachange').onclick = async () => {
-  const code = twofaNeedCode('Change authenticator');
+  const code = twofaNeedCode(T('Change authenticator'));
   if (!code) return;
   try {
     await twofaEnrollStart({ code });
     $('#twofamessage').textContent = '';
   } catch (e) {
-    $('#twofamessage').textContent = twofaWhy(e.message || 'could not start a new authenticator', false);
+    $('#twofamessage').textContent = twofaWhy(e.message || T('could not start a new authenticator'), false);
   }
 };
 if ($('#twofarecov')) $('#twofarecov').onclick = async () => {
-  const code = twofaNeedCode('New recovery codes');
+  const code = twofaNeedCode(T('New recovery codes'));
   if (!code) return;
   try {
     const d = await jpost('/2fa/recovery', { code });
@@ -4851,17 +4855,17 @@ if ($('#twofarecov')) $('#twofarecov').onclick = async () => {
     pre.style.cssText = 'white-space:pre-wrap;font-size:13px;margin-top:6px';
     pre.textContent = codes;
     $('#twofamessage').append(pre);
-  } catch (e) { $('#twofamessage').textContent = twofaWhy(e.message || 'could not issue new codes', false); }
+  } catch (e) { $('#twofamessage').textContent = twofaWhy(e.message || T('could not issue new codes'), false); }
 };
 if ($('#twofaoffbtn')) $('#twofaoffbtn').onclick = async () => {
-  const code = twofaNeedCode('Turn off two-factor');
+  const code = twofaNeedCode(T('Turn off two-factor'));
   if (!code) return;
   if (!confirm(T('Turn off two-factor for this account?'))) return;
   try {
     await jpost('/2fa/disable', { code });
     await loadTwofa();                  // first, because it clears the message
     $('#twofamessage').textContent = T('Two-factor is off.');
-  } catch (e) { $('#twofamessage').textContent = twofaWhy(e.message || 'could not turn it off', false); }
+  } catch (e) { $('#twofamessage').textContent = twofaWhy(e.message || T('could not turn it off'), false); }
 };
 
 // --- deleting the account: the one button with no undo ---------------------
@@ -4874,7 +4878,7 @@ function loadDanger() {
   pw.hidden = !hasPw;
   $('#delconfrow').hidden = hasPw;
   $('#delmsg').textContent = hasPw ? ''
-    : 'This account signs in with a provider and has no password, so type the phrase to confirm.';
+    : T('This account signs in with a provider and has no password, so type the phrase to confirm.');
 }
 if ($('#delbtn')) $('#delbtn').onclick = async () => {
   const body = AUTH.hasPassword ? { password: $('#delpw').value }
@@ -4887,7 +4891,7 @@ if ($('#delbtn')) $('#delbtn').onclick = async () => {
     localStorage.removeItem(UKEY);
     location.reload();
   } catch (e) {
-    $('#delmsg').textContent = e.message || 'could not delete the account';
+    $('#delmsg').textContent = e.message || T('could not delete the account');
     $('#delbtn').disabled = false;
   }
 };
@@ -4907,7 +4911,7 @@ function authMsg(t) { $('#autherr').textContent = t || ''; }
 // and offered the visitor the admin account of a server that has several.
 function renderUnreachable() {
   const offline = AUTH.unreachable !== 'error';
-  $('#locktitle').textContent = "can't reach fireside";
+  $('#locktitle').textContent = T("can't reach fireside");
   $('#locksub').textContent = offline
     ? 'no connection to the server. your library is still on it; nothing was lost.'
     : 'the server answered with an error. this is not your account, and nothing was lost.';
@@ -4921,7 +4925,7 @@ function renderUnreachable() {
   $('#locktoggle').hidden = true;
   const provs = $('#lockproviders');
   if (provs) { provs.innerHTML = ''; provs.hidden = true; }
-  $('#lockgo').textContent = 'Try again';
+  $('#lockgo').textContent = T('Try again');
   $('#lockgo').disabled = false;
   $('#lockgo').hidden = false;
   authMsg(offline ? 'network unreachable' : 'the host said ' + (AUTH.unreachableStatus || 'error'));
@@ -4934,19 +4938,19 @@ function renderAuth() {
   const closed = !create && !forgot && !reset && AUTH.hasAccounts && !AUTH.registrationOpen;
   $('#lockuser').closest('.field').hidden = forgot || reset;  // claim mode hides it
   $('#lockpass').disabled = false; $('#lockgo').disabled = false; $('#lockgo').hidden = false;
-  $('#locktitle').textContent = reset ? 'set a new password'
-    : (forgot ? 'reset your password' : (create ? 'set up fireside' : 'sign in'));
+  $('#locktitle').textContent = reset ? T('set a new password')
+    : (forgot ? T('reset your password') : (create ? T('set up fireside') : T('sign in')));
   $('#locksub').textContent = reset
-    ? 'this signs out every other device.'
-    : (forgot ? "we'll email a link if that address has an account."
+    ? T('this signs out every other device.')
+    : (forgot ? T("we'll email a link if that address has an account.")
     : (create
         ? (AUTH.hasAccounts
-            ? 'make another account on this server.'
-            : 'create the first account. it will be the admin.')
-        : (closed ? 'accounts are made by the admin.'
-                  : 'your books, your place in them, kept on this server.')));
-  $('#lockgo').textContent = reset ? 'Set new password'
-    : (forgot ? 'Send reset link' : (create ? 'Create account' : 'Sign in'));
+            ? T('make another account on this server.')
+            : T('create the first account. it will be the admin.'))
+        : (closed ? T('accounts are made by the admin.')
+                  : T('your books, your place in them, kept on this server.'))));
+  $('#lockgo').textContent = reset ? T('Set new password')
+    : (forgot ? T('Send reset link') : (create ? T('Create account') : T('Sign in')));
   $('#lockpass').setAttribute('autocomplete',
     (create || reset) ? 'new-password' : 'current-password');
   $('#lockconfirm').hidden = !(create || reset);   // double entry when setting one
@@ -4955,8 +4959,8 @@ function renderAuth() {
   $('#lockemail').value = '';
   const canToggle = !closed;
   $('#locktoggle').hidden = !canToggle;
-  $('#locktoggle').textContent = (forgot || reset) ? 'Back to sign in'
-                               : (create ? 'I already have an account' : 'Create a new account');
+  $('#locktoggle').textContent = (forgot || reset) ? T('Back to sign in')
+                               : (create ? T('I already have an account') : T('Create a new account'));
   $('#lockforgot').hidden = create || forgot || reset;   // only on the sign-in door
   authMsg('');
   const provs = $('#lockproviders');
@@ -5133,7 +5137,7 @@ async function requireSession() {
       if (FS_THEMES.includes(local)) applyTheme(local, true);
     }
     const label = me.user.includes(':') ? me.user.split(':')[1] : me.user;
-    who.textContent = label + (AUTH.admin ? ' · admin' : '');
+    who.textContent = label + (AUTH.admin ? ' · ' + T('admin') : '');
     $('#avatar').textContent = (label.replace(/[^A-Za-z0-9]/, '')[0] || '?');
     $('#signout').onclick = async () => {
       try { await api('/auth/logout', { method: 'POST',
@@ -5207,8 +5211,8 @@ async function renderClaim() {
     const d = await api('/auth/claim?token=' + encodeURIComponent(AUTH.claim));
     AUTH.claimInfo = d;
     const label = d.provider_label || d.provider;
-    $('#locksub').textContent = 'An account already uses ' + (d.email || 'this email') +
-      '. Sign in to that account to link your ' + label + ' login to it.';
+    $('#locksub').textContent = T('An account already uses {email}. Sign in to that account to link your {label} login to it.',
+      { email: d.email || T('this email'), label });
     const pfield = $('#lockpass'), go = $('#lockgo');
     pfield.closest('.field').hidden = !d.has_password;
     go.hidden = !d.has_password;
@@ -5469,7 +5473,7 @@ async function loadUrl() {
 function spineEl(states, curIdx) {
   const d = document.createElement('div'); d.className = 'spine';
   d.setAttribute('role', 'img');
-  d.setAttribute('aria-label', (states.filter(s => s === 'ready').length) + ' of ' + states.length + ' chapters on this device');
+  d.setAttribute('aria-label', T('{done} of {total} chapters on this device', { done: states.filter(s => s === 'ready').length, total: states.length }));
   states.forEach((s, i) => { const it = document.createElement('i'); it.className = s + (i === curIdx ? ' cur' : ''); d.append(it); });
   return d;
 }
@@ -5537,9 +5541,9 @@ function shelfCell(b, compact) {
     fill.style.width = Math.round(100 * (b.chapters ? b.rendered / b.chapters : 0)) + '%';
     meter.append(fill);
     meter.setAttribute('role', 'img');
-    meter.setAttribute('aria-label', b.rendered + ' of ' + b.chapters + ' chapters voiced');
+    meter.setAttribute('aria-label', T('{done} of {total} chapters voiced', { done: b.rendered, total: b.chapters }));
     const s = document.createElement('div'); s.className = 'small';
-    s.textContent = b.rendered + ' of ' + b.chapters + ' voiced';
+    s.textContent = T('{done} of {total} voiced', { done: b.rendered, total: b.chapters });
     state.append(meter, s);
   }
   state.append(rm);
@@ -5553,15 +5557,15 @@ function seriesHead(g) {
   const hd = document.createElement('div'); hd.className = 'serieshd';
   const name = document.createElement('div'); name.className = 'sname'; name.textContent = g.name;
   const n = document.createElement('div'); n.className = 'small';
-  n.textContent = g.count === 1 ? '1 book' : g.count + ' books';
-  const ren = document.createElement('button'); ren.type = 'button'; ren.className = 'btn quiet sbtn'; ren.textContent = 'Rename';
+  n.textContent = nBooks(g.count);
+  const ren = document.createElement('button'); ren.type = 'button'; ren.className = 'btn quiet sbtn'; ren.textContent = T('Rename');
   ren.onclick = async (ev) => {
     ev.stopPropagation();
     const v = (prompt(T('Rename the series'), g.name) || '').trim(); if (!v || v === g.name) return;
     try { await jpost('/series', { op: 'rename', id: g.id, name: v, user: USER }); await loadLibrary(); }
     catch (e) { fail(e); }
   };
-  const del = document.createElement('button'); del.type = 'button'; del.className = 'btn quiet sbtn'; del.textContent = 'Delete';
+  const del = document.createElement('button'); del.type = 'button'; del.className = 'btn quiet sbtn'; del.textContent = T('Delete');
   del.onclick = async (ev) => {
     ev.stopPropagation();
     if (!confirm(T('Delete the series “{name}”? The books stay on your shelf.', { name: g.name }))) return;
@@ -5985,7 +5989,7 @@ function renderResume() {
   fill.style.width = Math.round(100 * (b.chapters ? b.rendered / b.chapters : 0)) + '%';
   meter.append(fill);
   meter.setAttribute('role', 'img');
-  meter.setAttribute('aria-label', b.rendered + ' of ' + b.chapters + ' chapters voiced');
+  meter.setAttribute('aria-label', T('{done} of {total} chapters voiced', { done: b.rendered, total: b.chapters }));
   const go = document.createElement('button'); go.className = 'btn'; go.textContent = T('Continue listening');
   go.onclick = () => loadBook(b.id);
   col.append(kick, h, meta, meter, go);
@@ -6129,7 +6133,7 @@ function renderVoicePicker() {
   box.style.display = 'flex';
   box.innerHTML = '';
   const lab = document.createElement('span'); lab.className = 'small';
-  lab.textContent = vs.length + ' voices:';
+  lab.textContent = T('{n} voices:', { n: vs.length });
   const sel = document.createElement('select'); sel.id = 'npvoice';
   vs.forEach(v => { const o = document.createElement('option'); o.value = v.key; o.textContent = rlabel(v); sel.append(o); });
   if (vs.some(v => v.key === selVoice)) sel.value = selVoice;
@@ -6167,8 +6171,8 @@ function renderPlay() {
   if (de) { de.textContent = book.description || ''; de.hidden = !book.description; }
   if (cur < 0) { $('#npkicker').textContent = book.title; $('#nptitle').textContent = T('Choose a chapter'); $('#nptext').innerHTML = ''; updateTransport(); return; }
   const c = book.chapters.find(x => x.idx === cur);
-  $('#npkicker').textContent = book.title + ' · Chapter ' + (cur + 1) + ' of ' + book.chapters.length;
-  $('#nptitle').textContent = c.title || ('Chapter ' + (cur + 1));
+  $('#npkicker').textContent = book.title + ' · ' + T('Chapter {n} of {total}', { n: cur + 1, total: book.chapters.length });
+  $('#nptitle').textContent = c.title || T('Chapter {n}', { n: cur + 1 });
   drawNote();
   updateTransport();
 }
@@ -6189,7 +6193,7 @@ function renderChapterList() {
     pbtn.onclick = e => { e.stopPropagation(); if (canPlay) play(c.idx, true); };
     const meta = document.createElement('div'); meta.className = 'chapmeta';
     const ttl = document.createElement('span'); ttl.className = 'ctitle';
-    ttl.textContent = (c.idx + 1) + '. ' + (c.title || ('Chapter ' + (c.idx + 1)));
+    ttl.textContent = (c.idx + 1) + '. ' + (c.title || T('Chapter {n}', { n: c.idx + 1 }));
     const vline = document.createElement('span'); vline.className = 'cvoice';
     vline.textContent = chapterVoiceLabel(c);
     meta.append(ttl, vline);
@@ -6237,7 +6241,7 @@ function drawSpine() {
   const states = book.chapters.map(c => state[c.idx] || 'todo');
   box.innerHTML = '';
   states.forEach((s, i) => { const it = document.createElement('i'); it.className = s + (i === cur ? ' cur' : '');
-    it.style.cursor = 'pointer'; it.title = 'Chapter ' + (i + 1);
+    it.style.cursor = 'pointer'; it.title = T('Chapter {n}', { n: i + 1 });
     it.onclick = () => selectChapter(i); box.append(it); });
   renderChapterList();
 }
@@ -6470,10 +6474,10 @@ function cvSync() {
   const selChars = book ? book.chapters.filter(c => ticked.includes(c.idx))
                               .reduce((a, c) => a + (c.chars || 0), 0) : 0;
   $('#cvsel').disabled = !n;
-  $('#cvsel').textContent = n ? 'Convert ' + n + ' selected' : 'Convert selected';
-  $('#cvcount').textContent = 'Whole book: ' + nf(bookChars) + ' characters.'
-    + (n ? ' Selected: ' + nf(selChars) + ' characters, ' + n + ' of ' + total + ' chapters.'
-         : ' Convert all ' + total + ', or tick chapters below to convert only those.');
+  $('#cvsel').textContent = n ? T('Convert {n} selected', { n }) : T('Convert selected');
+  $('#cvcount').textContent = T('Whole book: {n} characters.', { n: nf(bookChars) })
+    + (n ? ' ' + T('Selected: {chars} characters, {n} of {total} chapters.', { chars: nf(selChars), n, total })
+         : ' ' + T('Convert all {total}, or tick chapters below to convert only those.', { total }));
   updateEstimate();
 }
 // Ask the server what a convert will cost in time and disk before we start it.
@@ -6492,8 +6496,8 @@ async function updateEstimate() {
   try {
     const d = await api(q);
     if (my !== estSeq) return;
-    el.textContent = 'Estimate: ~' + hms(d.synth_seconds) + ' to convert'
-      + '  ·  ~' + fsize(d.audio_bytes) + ' of audio (' + hms(d.audio_seconds) + ')';
+    el.textContent = T('Estimate: ~{time} to convert', { time: hms(d.synth_seconds) })
+      + '  ·  ' + T('~{size} of audio ({time})', { size: fsize(d.audio_bytes), time: hms(d.audio_seconds) });
   } catch (e) { el.textContent = ''; }
 }
 function openConvert() {
@@ -6501,7 +6505,7 @@ function openConvert() {
   $('#err').textContent = '';
   const sc = $('#cvconn'); sc.innerHTML = '';
   CONNS.filter(c => c.enabled !== false).forEach(c => { const o = document.createElement('option');
-    o.value = c.id; o.textContent = (c.label || c.provider) + (c.system ? ' (shared)' : ''); sc.append(o); });
+    o.value = c.id; o.textContent = provLabel(c); sc.append(o); });
   if (PREFS.default_connection_id && CONNS.some(c => c.id === PREFS.default_connection_id)) sc.value = PREFS.default_connection_id;
   else if (CONNS.length) sc.value = CONNS[0].id;
   const box = $('#cvlist'); box.innerHTML = '';
@@ -6510,10 +6514,10 @@ function openConvert() {
     const chk = document.createElement('input'); chk.type = 'checkbox'; chk.className = 'chk';
     chk.dataset.idx = c.idx; chk.checked = SELECT.has(c.idx); chk.onchange = cvSync;
     const t = document.createElement('span'); t.className = 'ctitle';
-    t.textContent = (c.idx + 1) + '. ' + (c.title || ('Chapter ' + (c.idx + 1)));
+    t.textContent = (c.idx + 1) + '. ' + (c.title || T('Chapter {n}', { n: c.idx + 1 }));
     row.append(chk, t); box.append(row);
   });
-  $('#cvall').textContent = 'Convert all ' + book.chapters.length;
+  $('#cvall').textContent = T('Convert all {n}', { n: book.chapters.length });
   $('#convertdlg').hidden = false;
   cvSync();
   loadCvVoices();
@@ -6572,14 +6576,14 @@ function cvMarkVoices() {
     row.parentElement.classList.toggle('voiced', has);
     let tag = lab.querySelector('.cvmark');
     if (!tag) { tag = document.createElement('span'); tag.className = 'cvmark small'; lab.append(tag); }
-    tag.textContent = !vid ? '' : (has ? 'already in this voice' : '');
+    tag.textContent = !vid ? '' : (has ? T('already in this voice') : '');
   });
   if (!info) return;
   const name = vlabel(vid) || vid;
   info.textContent = !vid ? ''
-    : done === 0 ? 'This voice has no chapters of this book yet. Converting makes a new copy and keeps every other copy.'
-    : done === book.chapters.length ? 'You already have this whole book in ' + name + '. Converting again makes a second copy; both stay.'
-    : done + ' of ' + book.chapters.length + ' chapters are already in ' + name + '. Tick the rest, or convert all to redo it.';
+    : done === 0 ? T('This voice has no chapters of this book yet. Converting makes a new copy and keeps every other copy.')
+    : done === book.chapters.length ? T('You already have this whole book in {name}. Converting again makes a second copy; both stay.', { name })
+    : T('{done} of {total} chapters are already in {name}. Tick the rest, or convert all to redo it.', { done, total: book.chapters.length, name });
 }
 $('#cvconn').onchange = loadCvVoices;
 if ($('#cvvoice')) $('#cvvoice').onchange = () => { cvMarkVoices(); updateEstimate(); cvGate(); };
@@ -6838,7 +6842,7 @@ function renderSeries() {
   sel.append(none);
   SERIES.forEach(s => {
     const o = document.createElement('option'); o.value = s.id;
-    o.textContent = s.name + (mine && mine.id === s.id ? '  (' + mine.place + ' of ' + mine.count + ')' : '');
+    o.textContent = s.name + (mine && mine.id === s.id ? '  (' + T('{place} of {count}', { place: mine.place, count: mine.count }) + ')' : '');
     sel.append(o);
   });
   const mk = document.createElement('option');
@@ -6848,7 +6852,7 @@ function renderSeries() {
   const ord = $('#sseriesord'), pos = $('#sseriespos');
   ord.hidden = !mine;
   if (mine) {
-    pos.textContent = 'Book ' + mine.place + ' of ' + mine.count;
+    pos.textContent = T('Book {place} of {count}', { place: mine.place, count: mine.count });
     $('#sseriesup').disabled = mine.place <= 1;
     $('#sseriesdn').disabled = mine.place >= mine.count;
   }
@@ -6958,8 +6962,9 @@ function renderCopies() {
   const vs = book ? bookVoices() : [];
   const note = $('#scopiesnote');
   if (!vs.length) {
-    note.textContent = T('Not voiced yet. Use Convert on this book to voice it')
-      + (vlabel(PREFS.default_voice) ? ' in your default voice, ' + vlabel(PREFS.default_voice) + '.' : '.');
+    note.textContent = vlabel(PREFS.default_voice)
+      ? T('Not voiced yet. Use Convert on this book to voice it in your default voice, {voice}.', { voice: vlabel(PREFS.default_voice) })
+      : T('Not voiced yet. Use Convert on this book to voice it.');
     $('#scopiesall').hidden = true;
     return;
   }
@@ -6970,10 +6975,10 @@ function renderCopies() {
     row.className = 'setrow'; row.style.alignItems = 'center';
     const lab = document.createElement('span'); lab.className = 'small';
     const n = voiceChapterCount(v);
-    lab.textContent = rlabel(v) + ' · ' + n + ' chapter' + (n === 1 ? '' : 's');
+    lab.textContent = rlabel(v) + ' · ' + nChapters(n);
     lab.style.flex = '1'; lab.style.minWidth = '0';
     const btn = document.createElement('button');
-    btn.type = 'button'; btn.className = 'btn quiet'; btn.textContent = 'Remove';
+    btn.type = 'button'; btn.className = 'btn quiet'; btn.textContent = T('Remove');
     btn.onclick = async () => {
       if (!confirm(T('Remove the {voice} copy? The book and its other voices stay.', { voice: rlabel(v) }))) return;
       $('#err').textContent = ''; busy(T('Removing the voice…'));
@@ -7152,8 +7157,8 @@ let bookSrc = '';
 const $a = $('#audio');
 function syncTog() {
   const paused = $a.paused;
-  $('#tog').textContent = paused ? '▶' : '❚❚'; $('#tog').setAttribute('aria-label', paused ? 'Play' : 'Pause');
-  const tp = $('#tplay'); if (tp) { tp.textContent = paused ? '▶' : '❚❚'; tp.setAttribute('aria-label', paused ? 'Play' : 'Pause'); }
+  $('#tog').textContent = paused ? '▶' : '❚❚'; $('#tog').setAttribute('aria-label', paused ? T('Play') : T('Pause'));
+  const tp = $('#tplay'); if (tp) { tp.textContent = paused ? '▶' : '❚❚'; tp.setAttribute('aria-label', paused ? T('Play') : T('Pause')); }
 }
 // --- the global transport: the same audio element, reachable from any tab ---
 function updateTransport() {
@@ -7162,7 +7167,7 @@ function updateTransport() {
   box.classList.toggle('on', on);
   document.body.classList.toggle('hastransport', on);
   const lbl = $('#tnowbook');
-  if (lbl) lbl.textContent = on ? (player.title + (pcur >= 0 ? ' · ch ' + (pcur + 1) : '')) : '';
+  if (lbl) lbl.textContent = on ? (player.title + (pcur >= 0 ? ' · ' + T('ch {n}', { n: pcur + 1 }) : '')) : '';
   sayState();
 }
 /* What a sighted reader gets from the transport bar - this book, this chapter,
@@ -7175,9 +7180,9 @@ function sayState() {
   const ch = player.chapters.filter(c => c.idx === pcur)[0];
   const total = player.chapters.length;
   box.textContent = (pcur >= 0 && player.chapters.filter(c => c.idx === pcur).length
-      ? ($a.paused ? 'Paused. ' : 'Playing. ') : '') +
+      ? ($a.paused ? T('Paused.') : T('Playing.')) + ' ' : '') +
     player.title +
-    (ch ? ', chapter ' + (ch.idx + 1) + ' of ' + total : '');
+    (ch ? ', ' + T('chapter {n} of {total}', { n: ch.idx + 1, total }) : '');
 }
 // step to the nearest chapter (in `dir`) that has audio in the current voice
 function chapterStep(dir) {
@@ -7339,7 +7344,7 @@ function renderQueue() {
     up.onclick = () => queueMove(q.id, -1);
     const dn = document.createElement('button'); dn.type = 'button'; dn.textContent = '↓'; dn.title = T('Move down');
     dn.onclick = () => queueMove(q.id, 1);
-    const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '×'; rm.title = 'Remove';
+    const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '×'; rm.title = T('Remove');
     rm.onclick = () => queueRemove(q.id);
     row.append(n, t, up, dn, rm); box.append(row);
   });
@@ -7414,7 +7419,7 @@ function renderSandboxPicker() {
   sel.innerHTML = '';
   CONNS.filter(c => c.enabled !== false).forEach(c => {
     const o = document.createElement('option'); o.value = c.id;
-    o.textContent = (c.label || c.provider) + (c.system ? ' (shared)' : '');
+    o.textContent = provLabel(c);
     sel.append(o);
   });
   const want = (cur && CONNS.some(c => c.id === cur && c.enabled !== false)) ? cur
@@ -7436,7 +7441,7 @@ async function sbLoadVoices() {
     // as a node so none of it is read as markup.
     SB_VOICES = []; sel.innerHTML = '';
     const bad = document.createElement('option');
-    bad.value = ''; bad.textContent = e.message || 'voices failed';
+    bad.value = ''; bad.textContent = e.message || T('voices failed');
     sel.appendChild(bad); return;
   }
   sel.innerHTML = '';

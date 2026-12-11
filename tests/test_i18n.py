@@ -137,6 +137,74 @@ class TestCatalogAndNegotiation(unittest.TestCase):
                              capture_output=True, text=True)
         assert out.returncode == 0, out.stdout + out.stderr
 
+    # Script assignments that put English in front of a person without T().
+    # The extractor above sees markup and T('...') calls; it cannot see
+    # `el.textContent = 'Save'`, which is how ~80 sentences went untranslatable.
+    _LIT = (r"'(?:\\.|[^'\\\n])*'" "|" r'"(?:\\.|[^"\\\n])*"')
+    _SINKS = (r"\.(?:textContent|innerText|placeholder|title)\s*=(?!=)\s*([^;]{0,600})",
+              r"setAttribute\(\s*'(?:aria-label|title|placeholder)'\s*,\s*([^;]{0,600})")
+
+    # (start of the normalised right-hand side, why it may stay English)
+    _ENGLISH_ALLOWED = (
+        # The boot safety net runs when the app script died, which includes the
+        # case where /i18n.js never loaded and T is undefined.
+        ("'the page hit an error while starting: '", "boot safety net, T may not exist"),
+        # Checkout and wallet top-up copy: its own PR, with the legal pages.
+        ("d.detail || 'checkout did not return a page'", "checkout"),
+        ("e.message || 'could not start checkout'", "checkout"),
+        ("T('The card form did not start: {x}', {x: (e && e.message) || 'unknown error'}",
+         "checkout"),
+        ("'+' + nchar(r.chars) + ' characters. Reference '", "checkout"),
+        ("e.status === 503 ? T('Buying is not switched on yet, so nothing was charged.')"
+         " : (e.message || 'could not add funds'", "checkout"),
+    )
+
+    def _untranslated_script_strings(self, html=None):
+        if html is None:
+            html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        found = []
+        for body in re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S):
+            for sink in self._SINKS:
+                for m in re.finditer(sink, body):
+                    rhs = re.sub(r"\s+", " ", m.group(1)).strip().rstrip(")").strip()
+                    probe = re.sub(r"\bT\(\s*(?:%s)" % self._LIT, "T(", m.group(1))
+                    # not text: selectors, comparisons, escapes, {placeholders}
+                    probe = re.sub(r"\$\(\s*(?:%s)\s*\)" % self._LIT, "", probe)
+                    probe = re.sub(r"[!=]==?\s*(?:%s)" % self._LIT, "", probe)
+                    lits = []
+                    for lit in re.findall(self._LIT, probe):
+                        lit = re.sub(r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}", "", lit)
+                        lit = re.sub(r"\{\w+\}", "", lit)
+                        if re.search(r"[A-Za-z]{2,}", lit):
+                            lits.append(lit)
+                    if lits and not any(rhs.startswith(a) for a, _why in self._ENGLISH_ALLOWED):
+                        line = html[:html.index(body) + m.start()].count("\n") + 1
+                        found.append("line %d: %s" % (line, rhs[:100]))
+        return found
+
+    def test_no_english_literal_reaches_the_screen_without_T(self):
+        found = self._untranslated_script_strings()
+        assert not found, ("%d script strings bypass T(); route them through T() "
+                           "and add the key to en.json and es.json:\n  %s"
+                           % (len(found), "\n  ".join(found[:15])))
+
+    def test_the_scanner_sees_what_it_claims_to(self):
+        # A scanner that finds nothing is indistinguishable from a clean page,
+        # so prove it on text that must be flagged and text that must not.
+        flagged = self._flag("el.textContent = 'Save';")
+        assert flagged, "plain literal"
+        assert self._flag("el.title = n ? 'Convert ' + n : T('Convert');"), "mixed"
+        assert self._flag("x.setAttribute('aria-label', paused ? 'Play' : 'Pause');"), "aria"
+        assert not self._flag("el.textContent = T('Save');")
+        assert not self._flag("el.textContent = T('Chapter {n}', { n: 1 });")
+        assert not self._flag("el.textContent = open ? '\\u25be' : '\\u25b8';")
+        assert not self._flag("el.textContent = d.mode === 'open' ? T('A') : T('B');")
+        assert not self._flag("el.textContent = '';")
+
+    def _flag(self, snippet):
+        return self._untranslated_script_strings("<script>%s</script>" % snippet)
+
+
 class TestServedPage(unittest.TestCase):
     """Boot the real host and read the served page."""
 
