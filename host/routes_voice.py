@@ -239,25 +239,28 @@ class VoiceRoutes:
                 if k in defs and (is_admin or not self._sensitive(k, defs[k]))}
         if "shared_with" in body and not is_admin:
             return 403, {"error": "only an admin chooses who a server is shared with"}
-        cid = connections.upsert(self.conn, uid, provider, body.get("label"),
-                                 data, scope=scope, conn_id=cid)
+        # Every check on the list happens before anything is written: a share
+        # the server refuses must leave the row exactly as it was, not shared
+        # with everyone because the scope landed and the list did not.
+        audience = None
         if is_admin:
-            cur = connections.get(self.conn, cid)
-            if cur and cur["scope"] == connections.SYSTEM:
-                if "shared_with" in body:
-                    wanted = body.get("shared_with") or []
-                    if not isinstance(wanted, list):
-                        return 400, {"error": "shared_with must be a list"}
-                    known = {r["id"] for r in
-                             self.conn.execute("SELECT id FROM users")}
-                    unknown = [u for u in wanted if u not in known]
-                    if unknown:
-                        return 400, {"error": "unknown account",
-                                     "detail": ",".join(str(u) for u in unknown)}
-                    connections.set_audience(self.conn, cid, wanted)
-            else:
-                # unshared: nobody is left holding the old list
-                connections.set_audience(self.conn, cid, [])
+            if scope != connections.SYSTEM:
+                audience = []        # unshared: nobody is left holding the old list
+            elif "shared_with" in body:
+                wanted = body.get("shared_with") or []
+                if not isinstance(wanted, list) or \
+                        not all(isinstance(u, str) for u in wanted):
+                    return 400, {"error": "shared_with must be a list of account ids"}
+                known = {r["id"] for r in
+                         self.conn.execute("SELECT id FROM users")}
+                unknown = [u for u in wanted if u not in known]
+                if unknown:
+                    return 400, {"error": "unknown account",
+                                 "detail": ",".join(unknown)}
+                audience = wanted
+        cid = connections.upsert(self.conn, uid, provider, body.get("label"),
+                                 data, scope=scope, conn_id=cid,
+                                 shared_with=audience)
         return 200, {"ok": True, "id": cid}
 
     def connection_delete(self, q, body):

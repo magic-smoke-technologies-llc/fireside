@@ -5,7 +5,7 @@ moved here verbatim so no one file holds the whole server. They use the App's
 own state (self.conn, self.host, ...) and each other through self.
 """
 
-from host import accounting, allowance, billing, connections, grants, notices, paymentapply, payments, plans, quota
+from host import accounting, allowance, auth, billing, connections, grants, notices, paymentapply, payments, plans, quota
 from host.appsupport import _ledger_row, _sale_offer, _with_idem
 
 
@@ -19,18 +19,22 @@ class BillingRoutes:
     def _sale_connection(self, uid):
         """(provider, speech plugin, stored cred) for the designated sale
         connection. Pricing reads the connection's STORED data, never a user's
-        override: a buyer must not be able to edit the rate they are charged."""
+        override: a buyer must not be able to edit the rate they are charged.
+
+        Nothing is offered to someone the connection is not for: credits bought
+        there are spent rendering through it, and the render refuses them."""
         spec = self.sale_connection or {}
+        is_admin = auth.is_admin(self.conn, uid)
         c = None
         cid = spec.get("connection_id")
         if cid:
             c = connections.get(self.conn, cid)
         elif spec.get("provider"):
-            for cand in connections.list_for(self.conn, uid):
+            for cand in connections.list_for(self.conn, uid, is_admin):
                 if cand["provider"] == spec["provider"]:
                     c = cand
                     break
-        if not c:
+        if not connections.may_use(c, uid, is_admin):
             return None, None, None
         p = self.host.speech.get(c["provider"])
         if p is None:
