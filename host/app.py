@@ -26,6 +26,7 @@ Endpoints (JSON unless noted):
 """
 
 import inspect
+import ipaddress
 import json
 import os
 import sys
@@ -451,6 +452,50 @@ def make_handler(app):
                 proto = "http"
             return proto + "://" + (self.headers.get("Host") or "127.0.0.1:8788")
 
+        def _link_base(self):
+            """The origin for a link that carries a secret, or None.
+
+            A reset mail and an OAuth redirect_uri send a token to whatever
+            origin they name, and Host is whatever the client typed: a forgot
+            request for someone else's address with a forged Host mailed them
+            a real token pointing at the forger. So Host never decides it.
+
+            FIRESIDE_BASE_URL when it is set. Without it a hosted box has no
+            origin it can vouch for, and says so (None) rather than guess. A
+            local box uses Host only when it names the address this request
+            actually arrived on (localhost too, on loopback), else that address.
+            """
+            env = (os.environ.get("FIRESIDE_BASE_URL") or "").strip()
+            if env:
+                return env.rstrip("/")
+            if app.hosted:
+                return None
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+            if proto not in ("http", "https"):
+                proto = "http"
+            local_ip, local_port = self.connection.getsockname()[:2]
+            ours = {local_ip.lower()}
+            try:
+                if ipaddress.ip_address(local_ip).is_loopback:
+                    ours.add("localhost")
+            except ValueError:
+                pass
+            host = (self.headers.get("Host") or "").strip()
+            try:
+                named = urllib.parse.urlsplit("//" + host)
+                port = named.port or (443 if proto == "https" else 80)
+                if (named.hostname or "") in ours and port == local_port:
+                    return proto + "://" + host
+            except ValueError:
+                pass                            # a Host that does not even parse
+            shown = "[%s]" % local_ip if ":" in local_ip else local_ip
+            return "%s://%s:%d" % (proto, shown, local_port)
+
+        def _no_link_base(self, what):
+            print("refused %s: FIRESIDE_BASE_URL is not set on this hosted "
+                  "deployment, and the request's Host header cannot be trusted "
+                  "to name it" % what, flush=True)
+
         def _cookie_str(self, name, value, path="/", max_age=None):
             c = "%s=%s; Path=%s; HttpOnly; SameSite=Lax" % (name, value, path)
             if max_age is not None:
@@ -570,8 +615,12 @@ def make_handler(app):
             pid, action = parts[1], parts[2]
             if pid not in app.auth.table:
                 return self.send_error(404)
+            base = self._link_base()
+            if base is None:
+                self._no_link_base("oauth")
+                return self.send_error(503, "sign-in is not configured on this server")
             try:
-                redirect_uri = self._base_url() + "/auth/%s/callback" % pid
+                redirect_uri = base + "/auth/%s/callback" % pid
                 if action == "start":
                     link = _truthy(q.get("link"))
                     # ?app=1 means the browser tab was opened by the Android
@@ -772,10 +821,17 @@ def make_handler(app):
                 if err:
                     return self._json(err[0], {"error": err[1]})
                 email = (body.get("email") or "").strip().lower()
+                base = self._link_base()
+                if base is None:
+                    # No origin to put in the link, so no token is minted. The
+                    # answer does not depend on the address, so it still says
+                    # nothing about who has an account.
+                    self._no_link_base("password reset mail")
+                    return self._json(200, {"ok": True, "mail": False})
                 res = auth.request_password_reset(app.conn, email)
                 if res:
                     tok, username = res
-                    link = self._base_url() + "/?reset=" + quote(tok)
+                    link = base + "/?reset=" + quote(tok)
                     mailer.send(
                         email, "Reset your fireside password",
                         "Hi %s,\n\nSomeone asked to reset the password for your "
