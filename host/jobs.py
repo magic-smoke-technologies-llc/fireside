@@ -12,7 +12,7 @@ import time
 import json
 import uuid
 
-from host import chunks, disambig, library, pron
+from host import chunks, disambig, dividers, library, pron
 from host.db import now
 
 
@@ -243,7 +243,7 @@ def render_chapter(conn, storage, speech, book_id, idx, voice="", model="", spee
     row = _chapter_row(conn, book_id, idx)
     text = storage.get(row["text_ref"]).decode("utf-8")
     rules = pron_rules or []
-    extra = pron.token_for(text, rules)
+    extra = pron.cache_tag(text, rules)
     key = render_key(row["text_ref"], speech.id, voice, model, speed, extra)
     cached = conn.execute("SELECT * FROM render_cache WHERE `key`=?", (key,)).fetchone()
     if cached:
@@ -259,13 +259,13 @@ def render_chapter(conn, storage, speech, book_id, idx, voice="", model="", spee
     for ch in chunks.split(speech, text):
         if stop and stop():
             raise Cancelled()
-        ctag = pron.token_for(ch, rules)
+        ctag = pron.cache_tag(ch, rules)
         ckey = chunks.cache_key(chunks.cid(ch), speech.id, voice, model, speed, ctag)
         hit = conn.execute("SELECT * FROM render_cache WHERE `key`=?", (ckey,)).fetchone()
         if hit:
             buf += storage.get(hit["audio_ref"])
             continue
-        spoken = pron.spoken(ch, rules)
+        spoken = dividers.speakable(pron.spoken(ch, rules))
         if not chunks.has_speech(spoken):
             # a scene break is not a sentence: nothing to say, nothing to ask.
             # Sending it anyway is how a strict server kills a whole chapter.
@@ -307,7 +307,7 @@ def stale_chars(conn, storage, text, rules, split, provider, voice, model, speed
         return len(text or "")
     stale = 0
     for ch in split(text):
-        ctag = pron.token_for(ch, rules)
+        ctag = pron.cache_tag(ch, rules)
         ckey = chunks.cache_key(chunks.cid(ch), provider, voice, model, speed, ctag)
         if conn.execute("SELECT 1 FROM render_cache WHERE `key`=?", (ckey,)).fetchone():
             continue
@@ -522,7 +522,7 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
             text = storage.get(_chapter_row(conn, book_id, i)["text_ref"]).decode("utf-8")
         except Exception:
             text = ""
-        tokens[i] = pron.token_for(text, rules)
+        tokens[i] = pron.cache_tag(text, rules)
     already, done_chars = _resume_state(conn, book_id, idxs, speech.id, voice,
                                         model, speed, tokens)
     todo = [i for i in idxs if i not in already]
