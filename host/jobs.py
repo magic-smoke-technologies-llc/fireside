@@ -7,7 +7,9 @@ job row carries progress; the client knows nothing about the pipeline.
 """
 
 import os
+import sys
 import threading
+import traceback
 import time
 import json
 import uuid
@@ -468,6 +470,23 @@ def _active_leave():
         _ACTIVE = max(0, _ACTIVE - 1)
 
 
+def _log_render_fault(job_id, where):
+    """Put the traceback of a failed render step on stderr.
+
+    The job row keeps only `Type: message`, which is what the reader is shown
+    and is too little to find a bug from. host/app.py `_log_fault` and
+    host/appsupport.py `_swallowed` do this for requests; this is the same
+    principle for a worker thread, which has no request to hang it on. Called
+    from inside an `except`, so it prints the exception being handled. It is
+    not imported from those modules: both import this one. Never raises.
+    """
+    try:
+        print("fireside: render %s failed in %s" % (job_id, where), file=sys.stderr)
+        traceback.print_exc()
+    except Exception:                                  # noqa: BLE001
+        pass
+
+
 def render_book(conn, storage, speech, user_id, book_id, voice="", model="",
                 speed=1.0, cred=None, opts=None, only=None, job_id=None,
                 voice_label="", plugins_root=None, should_stop=None):
@@ -570,6 +589,7 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
                     cancelled = True
                     break
                 except Exception as e:              # one bad chapter is not the book
+                    _log_render_fault(job_id, "chapter %d" % i)
                     failed.append((i, "%s: %s" % (type(e).__name__, e)))
                     continue
                 done += 1
@@ -593,6 +613,7 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
                 conn.execute("UPDATE jobs SET status='done',current=?,updated_at=? WHERE id=?",
                              (done, now(), job_id))
         except Exception as e:                      # a failed run must say so, not lie
+            _log_render_fault(job_id, "the run")
             conn.execute("UPDATE jobs SET status='error',error=?,updated_at=? WHERE id=?",
                          ("%s: %s" % (type(e).__name__, e), now(), job_id))
         finally:
