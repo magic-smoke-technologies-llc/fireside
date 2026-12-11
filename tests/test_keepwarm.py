@@ -145,6 +145,48 @@ class KeepWarmTest(unittest.TestCase):
         finally:
             jobs._active_leave()
 
+    def _drive(self, script, max_pings):
+        """Run the loop over a scripted live/idle sequence; return the ticks
+        taken. The injected sleep ends the run, so no real clock is waited on."""
+        seq = iter(script)
+        taken = []
+
+        class _End(Exception):
+            pass
+
+        def fake_tick(base):
+            try:
+                v = next(seq)
+            except StopIteration:
+                raise _End()
+            taken.append(v)
+            return v
+
+        def fake_sleep(_s):
+            pass
+
+        orig = keepwarm.tick
+        keepwarm.tick = fake_tick
+        try:
+            keepwarm._loop("http://x", 0, sleep=fake_sleep, max_pings=max_pings)
+        except _End:
+            pass
+        finally:
+            keepwarm.tick = orig
+        return taken
+
+    def test_the_ping_budget_is_per_stretch_not_per_process(self):
+        # Three live ticks, then idle, repeated: each stretch is under the cap
+        # of 4, so the keeper must still be asking after many of them.
+        script = ([True] * 3 + [False]) * 5
+        taken = self._drive(script, max_pings=4)
+        self.assertEqual(len(taken), len(script),
+                         "keeper gave up after the lifetime total, not a wedge")
+
+    def test_an_unbroken_wedge_still_stops_at_the_cap(self):
+        taken = self._drive([True] * 50, max_pings=4)
+        self.assertEqual(len(taken), 4)
+
     def test_no_public_address_means_no_thread(self):
         self.assertIsNone(keepwarm.start(base_url=""))
         self.assertIsNone(keepwarm.start(base_url="localhost:8888"))
