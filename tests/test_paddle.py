@@ -201,9 +201,15 @@ class TestMirror(unittest.TestCase):
         self.assertEqual(billing.customer_for(self.conn, "user_1")["customer_id"], "ctm_1")
 
     def test_email_is_the_fallback_link(self):
-        self.conn.execute("INSERT INTO local_accounts (username, user_id, digest, "
-                          "salt, email, created_at) VALUES (?,?,?,?,?,?)",
-                          ("cat", "local:cat", "x", "y", "cat@example.com", "t"))
+        # Changed 2026-12-10: this used to seed a password account's email,
+        # which is collected at sign-up and never verified (auth.py), so anyone
+        # could register a buyer's address and be handed their subscription.
+        # The fallback now links only a provider-verified identity; the
+        # unverified case is test_an_unverified_email_links_nothing below.
+        self.conn.execute("INSERT INTO identities (provider, subject, user_id, "
+                          "email, email_verified, created_at) VALUES (?,?,?,?,?,?)",
+                          ("google", "g-cat", "local:cat", "cat@example.com", 1,
+                           "t"))
         self.conn.commit()
         # Paddle sends customer.created before subscription.created, so the
         # address is what links a buyer who signed up with a different provider
@@ -215,6 +221,48 @@ class TestMirror(unittest.TestCase):
                                    cid="ctm_2"))
         self.assertEqual(out["user"], "local:cat")
         self.assertTrue(billing.active(self.conn, "local:cat"))
+
+    def _customer(self, cid, email="", uid=None, eid=None):
+        data = {"id": cid, "email": email}
+        if uid:
+            data["custom_data"] = {paddle.METADATA_KEY: uid}
+        return self.apply({"event_type": "customer.updated",
+                           "event_id": eid or "ntf_c_%s_%s" % (cid, uid),
+                           "data": data})
+
+    def test_an_unverified_email_links_nothing(self):
+        """A password account's address is never verified: registering a
+        buyer's email must not make their Paddle customer yours."""
+        self.conn.execute("INSERT INTO local_accounts (username, user_id, digest, "
+                          "salt, email, created_at) VALUES (?,?,?,?,?,?)",
+                          ("mallory", "local:mallory", "x", "y",
+                           "victim@example.com", "t"))
+        self.conn.execute("INSERT INTO identities (provider, subject, user_id, "
+                          "email, email_verified, created_at) VALUES (?,?,?,?,?,?)",
+                          ("github", "gh-m", "gh:mallory", "victim@example.com", 0,
+                           "t"))
+        self.conn.commit()
+        self._customer("ctm_v", email="victim@example.com")
+        self.assertEqual(billing.customer_by_id(self.conn, "ctm_v")["user_id"], "")
+        out = self.apply(sub_event("subscription.created", uid=None, sid="sub_v",
+                                   cid="ctm_v"))
+        self.assertNotIn(out.get("user"), ("local:mallory", "gh:mallory"))
+        self.assertFalse(billing.active(self.conn, "local:mallory"))
+        self.assertFalse(billing.active(self.conn, "gh:mallory"))
+
+    def test_custom_data_cannot_repoint_a_linked_customer(self):
+        """custom_data is written by the browser at checkout. Once a customer
+        is linked, a later event naming another account must not move it."""
+        self._customer("ctm_9", email="a@example.com", uid="user_owner")
+        self._customer("ctm_9", email="a@example.com", uid="user_other")
+        row = billing.customer_by_id(self.conn, "ctm_9")
+        self.assertEqual(row["user_id"], "user_owner")
+        self.assertIsNone(billing.customer_for(self.conn, "user_other"))
+
+    def test_custom_data_still_links_a_new_customer(self):
+        self._customer("ctm_new", uid="user_new")
+        self.assertEqual(billing.customer_by_id(self.conn, "ctm_new")["user_id"],
+                         "user_new")
 
     def test_replay_of_the_same_event_writes_nothing_twice(self):
         ev = sub_event("subscription.created")
