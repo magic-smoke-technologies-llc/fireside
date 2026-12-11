@@ -44,8 +44,12 @@ class TestSharedAudience(BrowserTest):
         btn.click()
         wait_visible(self.page, "#aud_" + cid)
         box = self.page.inner_text("#aud_" + cid)
-        self.assertIn("megvu", box)
-        self.assertNotIn("SECRET", box)
+        # The account label is uppercased by the form style (label{text-transform}),
+        # so assert the control that carries the name, not the rendered casing.
+        self.assertIsNotNone(
+            self.page.query_selector("#aud_%s input[value='local:megvu']" % cid),
+            "the picker lists the second account")
+        self.assertNotIn("secret", box.lower())
         # everyone, then megvu alone
         self.page.click("#aud_%s input[type=checkbox] >> nth=0" % cid)
         self.page.check("#aud_%s input[value='local:megvu']" % cid)
