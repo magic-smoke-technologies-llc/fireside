@@ -2698,7 +2698,7 @@ $('#csave').onclick = async () => {
   const scope = (AUTH.admin && $('#cshare').checked) ? 'system' : 'personal';
   try { await jpost('/connections', { provider: $('#cprovider').value, label: $('#clabel').value, data, scope });
     $('#connform').hidden = true; $('#clabel').value = ''; $('#cshare').checked = false;
-    await loadConnections(); idle(scope === 'system' ? 'Shared with everyone.' : 'Server added.'); }
+    await loadConnections(); idle(scope === 'system' ? T('Shared with everyone.') : T('Server added.')); }
   catch (e) { fail(e); }
 };
 $('#save').onclick = async () => {
