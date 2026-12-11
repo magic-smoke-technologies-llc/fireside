@@ -18,6 +18,8 @@ module frees a user's storage automatically; only the user deleting their own
 book does, and that is handled by the library, not by a background pass.
 """
 
+import sys
+
 # ---- policy constants ------------------------------------------------------
 # Two tiers and one add-on, all named here and nowhere else.
 #
@@ -128,21 +130,28 @@ def _shelf_refs(conn, user_id):
 
 
 def _blob_bytes(storage, ref):
-    """Size of a blob, whatever the backend can answer. A backend that exposes
-    size() is asked directly; otherwise the blob is read. Never raises: an
-    unreadable blob is 0 bytes, not a failed storage screen."""
+    """Size of a blob, or None when it could not be sized.
+
+    A backend that exposes size() is asked, and only asked: when that call
+    fails the blob is not read as a second try, because get() pulls (and
+    checksums) the whole blob over the same connection that just failed, for a
+    number the backend would have given in a HEAD. Only a backend with no
+    size() at all is read. A blob the backend says is absent is 0 bytes (size()
+    says so); one it could not answer for is None, which usage() counts as 0
+    for this recount but reports, so an under-count is visible rather than
+    silent. Never raises: a storage hiccup is not a failed storage screen.
+    """
     if storage is None:
         return 0
     fn = getattr(storage, "size", None)
-    if callable(fn):
-        try:
-            return int(fn(ref) or 0)
-        except Exception:
-            pass
     try:
+        if callable(fn):
+            return int(fn(ref) or 0)
         return len(storage.get(ref))
-    except Exception:
-        return 0
+    except Exception as e:
+        print("quota: could not size blob %s: %s: %s"
+              % (ref, type(e).__name__, e), file=sys.stderr, flush=True)
+        return None
 
 
 def _remember(conn, ref, nbytes):
@@ -168,6 +177,7 @@ def usage(conn, storage, user_id):
     """
     refs = _shelf_refs(conn, user_id)
     total = 0
+    unsized = 0
     for ref, nbytes in refs.items():
         n = 0
         try:
@@ -176,11 +186,14 @@ def usage(conn, storage, user_id):
             n = 0
         if n <= 0:
             n = _blob_bytes(storage, ref)
-            if n > 0:
+            if n is None:
+                unsized += 1        # counted as 0 now, asked again next recount
+                n = 0
+            elif n > 0:
                 _remember(conn, ref, n)
         total += n
     return {"user_id": user_id, "own_bytes": total, "total_bytes": total,
-            "blobs": len(refs)}
+            "blobs": len(refs), "unsized": unsized}
 
 
 def allowance_bytes(plan, blocks=0):

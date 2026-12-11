@@ -10,9 +10,10 @@ it adds bytes to whichever tier you are on instead of replacing it. The provider
 is still the authority on status and period; this module holds the count.
 """
 
+import sys
 import time
 
-from host.db import now
+from host.db import is_duplicate, now
 
 STORAGE_ADDON = "storage"
 
@@ -272,19 +273,22 @@ def customer_by_id(conn, customer_id):
 
 
 def _user_by_email(conn, email):
-    """The account an email belongs to, if we have one. Both sign-up paths are
-    checked: a local account and a linked identity. Never creates a user."""
+    """The account that has PROVEN it owns this email, if any. Never creates a
+    user.
+
+    Only an identity whose provider marked the address verified counts. A
+    password account's email is collected at sign-up and never verified
+    (auth.py), and this used to fall back to it: registering a buyer's
+    address with a password was enough to have their Paddle customer, and
+    the subscriptions and wallet loads that follow it, linked to you. The
+    same rule as auth.account_for_verified_email, compared case-blind
+    because Paddle does not normalize the address it sends."""
     e = (email or "").strip()
     if not e:
         return ""
     r = conn.execute(
-        "SELECT user_id FROM local_accounts WHERE LOWER(email)=LOWER(?) LIMIT 1",
-        (e,)).fetchone()
-    if r and r["user_id"]:
-        return r["user_id"]
-    r = conn.execute(
-        "SELECT user_id FROM identities WHERE LOWER(email)=LOWER(?) LIMIT 1",
-        (e,)).fetchone()
+        "SELECT user_id FROM identities WHERE LOWER(email)=LOWER(?) "
+        "AND email_verified=1 ORDER BY created_at LIMIT 1", (e,)).fetchone()
     return (r["user_id"] if r and r["user_id"] else "")
 
 
@@ -293,6 +297,13 @@ def link_customer(conn, customer_id, email="", user_id=""):
 
     A later event that omits the email or the metadata must not blank a known
     link, so this reads first and writes after rather than upserting blind.
+
+    Nor may a later event move it. The user id arrives in custom_data, which
+    the browser sets at checkout; a customer already linked to an account
+    stays with that account whatever a later event names, or a checkout made
+    with someone else's address could take over their customer (and with it
+    their portal, their renewals and their loads). A mismatch is logged for
+    support rather than applied.
     """
     cid = (customer_id or "").strip()
     if not cid:
@@ -301,8 +312,14 @@ def link_customer(conn, customer_id, email="", user_id=""):
     uid = (user_id or "").strip()
     mail = (email or "").strip()
     if row:
-        if not uid:
-            uid = row["user_id"] or _user_by_email(conn, mail or row["email"])
+        if row["user_id"]:
+            if uid and uid != row["user_id"]:
+                print("fireside: paddle customer %s is linked to %s; an event "
+                      "named %s and was not applied" % (cid, row["user_id"], uid),
+                      file=sys.stderr)
+            uid = row["user_id"]
+        elif not uid:
+            uid = _user_by_email(conn, mail or row["email"])
         if not mail:
             mail = row["email"] or ""
     elif not uid:
@@ -429,12 +446,39 @@ def project(conn, uid):
                   cancel_at=cancel_at)
 
 
-def apply_event(conn, event):
+def _record_event(conn, eid, etype, occurred, kind):
+    """Mark a Paddle event applied. A duplicate means a concurrent delivery
+    of the same event finished first, which is the same outcome."""
+    try:
+        conn.execute(
+            "INSERT INTO paddle_events (event_id, event_type, occurred_at, kind, "
+            "received_at) VALUES (?,?,?,?,?)",
+            (eid, etype, occurred or "", kind, now()))
+        conn.commit()
+    except Exception as e:
+        if not is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def apply_event(conn, event, then=None):
     """Apply one normalized, already-verified event. Idempotent by event id.
 
     The provider verified the signature; this function only records what it said
     and lets the projection decide access. Unknown kinds are acknowledged so the
     sender stops retrying them.
+
+    `then(out)`, when given, is the caller's part of the event (the wallet
+    credit for a transaction) and runs before the event is recorded. The id is
+    written only after every effect has landed: it used to be committed first,
+    so a credit that raised answered 500, Paddle retried the same id, and the
+    retry was told "already applied" while the buyer's wallet never moved. Re-
+    running an incomplete event is safe because each effect is idempotent on
+    its own: the mirror is an upsert and the wallet credit is claimed per
+    transaction id (paymentapply.credit_once).
     """
     ev = event or {}
     eid = (ev.get("event_id") or "").strip()
@@ -447,11 +491,16 @@ def apply_event(conn, event):
         if seen:
             out["detail"] = "already applied"
             return out
-        conn.execute(
-            "INSERT INTO paddle_events (event_id, event_type, occurred_at, kind, "
-            "received_at) VALUES (?,?,?,?,?)",
-            (eid, etype, ev.get("occurred_at") or "", kind, now()))
-        conn.commit()
+    _apply_effects(conn, ev, out)
+    if then is not None:
+        then(out)
+    if eid:
+        _record_event(conn, eid, etype, ev.get("occurred_at"), kind)
+    return out
+
+
+def _apply_effects(conn, ev, out):
+    kind = out["kind"]
     cust = ev.get("customer") or None
     if cust and (cust.get("customer_id") or "").strip():
         out["customer"] = link_customer(conn, cust["customer_id"],
@@ -474,6 +523,8 @@ def apply_event(conn, event):
     elif kind == "transaction":
         out["transaction"] = ev.get("transaction") or {}
         out["applied"] = bool(out["transaction"])
+    elif kind == "adjustment":
+        out["adjustment"] = ev.get("adjustment") or {}
+        out["applied"] = bool(out["adjustment"])
     else:
         out["detail"] = "ignored event type"
-    return out

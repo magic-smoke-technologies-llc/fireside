@@ -1,8 +1,12 @@
 // fireside service worker: what makes the app installable, and what keeps the
 // shell reachable if the network blinks. It never touches API calls or audio
 // streams, so a cached page can never serve stale book data or stale audio.
-const CACHE = 'fireside-shell-v1';
-const SHELL = ['/', '/index.html', '/favicon.ico', '/manifest.webmanifest',
+// The host replaces __SHELL_VERSION__ with a digest of the shell files, so the
+// cache is renamed (and the old one dropped) whenever one of them changes.
+const CACHE = 'fireside-shell-__SHELL_VERSION__';
+// /i18n.js is loaded by every page and defines T(): without it the cached page
+// opens to a dead app.
+const SHELL = ['/', '/index.html', '/i18n.js', '/favicon.ico', '/manifest.webmanifest',
                '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -23,7 +27,7 @@ const PASSTHRU = ['/chapter', '/text', '/library', '/job', '/progress', '/estima
   '/stats', '/pron', '/connections', '/prefs', '/position', '/last', '/me',
   '/health', '/plugins', '/voices', '/cover', '/auth', '/import', '/render',
   '/speak', '/claim', '/ack', '/listen', '/credential', '/source-creds',
-  '/book', '/stop', '/voices'];
+  '/book', '/stop'];
 
 function isShell(path) { return SHELL.indexOf(path) !== -1; }
 
@@ -48,15 +52,18 @@ self.addEventListener('fetch', (e) => {
     })());
     return;
   }
-  // Shell assets: cache first, refreshed in the background.
+  // Shell assets: cache first, then refreshed in the background so the next
+  // load has the new bytes.
   if (isShell(p)) {
     e.respondWith((async () => {
       const c = await caches.open(CACHE);
       const hit = await c.match(p);
-      if (hit) return hit;
-      const net = await fetch(req);
-      if (net && net.ok) c.put(p, net.clone());
-      return net;
+      const refresh = fetch(new Request(req, { cache: 'reload' })).then((net) => {
+        if (net && net.ok) c.put(p, net.clone());
+        return net;
+      });
+      if (hit) { e.waitUntil(refresh.catch(() => {})); return hit; }
+      return refresh;
     })());
   }
 });

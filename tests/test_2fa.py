@@ -8,6 +8,7 @@ whether that session opens the door.
 """
 
 import os
+import threading
 import time
 import unittest
 
@@ -187,6 +188,52 @@ class TwoFactorAtTheFold(unittest.TestCase):
         _secret, codes = self._enroll()
         messy = "  " + codes[0].upper() + " "
         self.assertTrue(auth.spend_recovery_code(self.conn, self.uid, messy))
+
+    def test_recovery_code_spent_between_check_and_write_is_refused(self):
+        # Two sign-ins carrying the same code arrive together. Whatever the
+        # spend reads first, the other request's spend lands before this one
+        # writes. Exactly one of them may get in; the one that lost the race
+        # must be told no, not handed a session on a code already used.
+        _secret, codes = self._enroll()
+        real, uid, code = self.conn, self.uid, codes[0]
+        rival = []
+
+        class Interleaved:
+            """The real connection, with the rival spend slipped in right
+            after this request's first statement on the recovery table."""
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, sql, params=()):
+                res = real.execute(sql, params)
+                if "twofa_recovery" in sql and not rival:
+                    rival.append(auth.spend_recovery_code(real, uid, code))
+                return res
+
+        mine = auth.spend_recovery_code(Interleaved(), uid, code)
+        self.assertEqual(len(rival), 1)
+        self.assertEqual([mine, rival[0]].count(True), 1,
+                         "one recovery code let two sign-ins through")
+        self.assertEqual(auth.recovery_code_left(self.conn, self.uid),
+                         totp.RECOVERY_CODES - 1)
+
+    def test_recovery_code_spent_from_many_threads_succeeds_once(self):
+        # the host's real shape: request threads sharing one connection.
+        _secret, codes = self._enroll()
+        n = 8
+        gate = threading.Barrier(n)
+        wins = []
+
+        def spend():
+            gate.wait()
+            wins.append(auth.spend_recovery_code(self.conn, self.uid, codes[0]))
+
+        threads = [threading.Thread(target=spend) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(wins.count(True), 1)
 
     def test_recovery_codes_are_not_stored_in_the_clear(self):
         _secret, codes = self._enroll()

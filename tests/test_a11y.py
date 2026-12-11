@@ -320,7 +320,12 @@ class TestStatusIsNotHueOnly(unittest.TestCase):
         # role=img with a count, or a screen reader gets a row of empty <i>s.
         js = _page()
         assert "d.setAttribute('role', 'img')" in js
-        assert "of ' + states.length + ' chapters" in js
+        # Changed with the i18n PR: the label used to be glued from fragments
+        # ("... of ' + states.length + ' chapters"); it is now one translatable
+        # sentence. Same requirement: the spine's label carries the count of
+        # chapters ready out of the total.
+        assert "T('{done} of {total} chapters on this device'" in js
+        assert "total: states.length" in js
 
 
 class TestNamesAndLandmarks(unittest.TestCase):

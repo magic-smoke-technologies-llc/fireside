@@ -71,6 +71,41 @@ def tick(base):
     return True
 
 
+def _loop(base, interval, sleep=time.sleep, max_pings=None):
+    """The keeper's loop, with the clock injectable so a test can drive it.
+
+    `pings` counts consecutive ticks with a render live, and goes back to zero
+    the moment nothing is left to render. MAX_PINGS is "about six hours of one
+    unbroken stretch", as its comment says; left uncounted-down it was a
+    lifetime cap, so a long-lived process stopped keeping itself awake for good
+    after enough short renders, and nothing restarts the thread.
+    """
+    if max_pings is None:
+        max_pings = MAX_PINGS
+    pings = 0
+    holding = False
+    failed_once = False
+    while pings < max_pings:
+        try:
+            fired = tick(base)
+        except Exception as e:      # a failed ping must never stop a render
+            fired = True            # the render is live; keep asking
+            if not failed_once:
+                failed_once = True
+                _say("keep-alive request failed: %s" % e)
+        if fired:
+            pings += 1
+            if not holding:
+                holding = True
+                _say("holding the replica awake while a render runs")
+        else:
+            pings = 0               # the wait cleared: the wedge clock restarts
+            if holding:
+                holding = False
+                _say("nothing left to render, letting the replica sleep")
+        sleep(interval)
+
+
 def start(base_url=None, interval=INTERVAL_S):
     """Start the keeper thread once per process. Returns the thread, or None
     when there is no public address to ask (a local run has nothing to keep
@@ -83,26 +118,7 @@ def start(base_url=None, interval=INTERVAL_S):
         return _started
 
     def _run():
-        pings = 0
-        holding = False
-        failed_once = False
-        while pings < MAX_PINGS:
-            try:
-                fired = tick(base)
-            except Exception as e:      # a failed ping must never stop a render
-                fired = True            # the render is live; keep asking
-                if not failed_once:
-                    failed_once = True
-                    _say("keep-alive request failed: %s" % e)
-            if fired:
-                pings += 1
-                if not holding:
-                    holding = True
-                    _say("holding the replica awake while a render runs")
-            elif holding:
-                holding = False
-                _say("nothing left to render, letting the replica sleep")
-            time.sleep(interval)
+        _loop(base, interval)
 
     t = threading.Thread(target=_run, name="fireside-keepwarm", daemon=True)
     t.start()

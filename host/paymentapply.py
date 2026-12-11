@@ -56,6 +56,13 @@ def credit_once(conn, event_id, kind, uid, reference, chars, detail, credit):
     if credit is not None:
         try:
             credit("pay:" + event_id.strip())
+        except accounting.WrongUnit as e:
+            # The money is real but the wallet holds the other unit, and there
+            # is no rate here to convert with. Keep the claim (a retry must not
+            # try again and again) and record the payment where the buyer and
+            # support will see it; the caller answers with what happened.
+            hold_payment(conn, event_id.strip(), uid, reference, e)
+            raise
         except Exception as e:
             if db.is_duplicate(e):
                 # The ledger holds this payment but our claim was new: an
@@ -75,6 +82,45 @@ def credit_once(conn, event_id, kind, uid, reference, chars, detail, credit):
                 pass        # keep the original failure, not this one
             raise
     return True
+
+
+HELD_DETAIL = "held for support: the wallet holds a different unit"
+
+
+def hold_payment(conn, event_id, uid, reference, err):
+    """Record a payment that could not be credited because of its unit.
+
+    Three traces, so it cannot go quiet: a zero-delta "held" row in the
+    wallet history (id pay:<event>, so a retry cannot post it twice), the
+    claim's detail, and a notice to the buyer. Plus an ALERT line for whoever
+    reads the server log. Nothing is converted: a rate guessed here would
+    either short the buyer or hand out credit nobody paid for.
+    """
+    amt = accounting._fmt(err.amount, err.wanted)
+    note = ("payment %s of %s %s received but not credited: this wallet holds "
+            "%s; held for support to convert" % (reference, amt, err.wanted,
+                                                  err.held))
+    try:
+        accounting.record_held(conn, uid, "pay:" + event_id, err.amount,
+                               err.wanted, note)
+        conn.execute("UPDATE payment_events SET detail=? WHERE id=?",
+                     (HELD_DETAIL, event_id))
+        conn.commit()
+    except Exception as e:
+        if not db.is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    from host import notices        # local: notices is not a payment module
+    notices.notify(conn, uid, "wallet",
+                   "We received your payment of %s %s but could not add it: "
+                   "your wallet is held in %s. Support has it and will sort "
+                   "it out." % (amt, err.wanted, err.held),
+                   key="held:" + event_id)
+    print("fireside: ALERT payment %s for %s held, not credited: %s"
+          % (event_id, uid, err), file=sys.stderr)
 
 
 def apply_subscription(conn, uid, sub, ref, provider_id):
@@ -165,7 +211,7 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     there is no checkout session for /credits/confirm to read back. So this
     delivery is the only receipt that will exist, and without it a buyer
     pays and their balance never moves. Credited once per transaction id;
-    an unknown price credits nothing (a wrong amount here would hand out
+    a transaction with no wallet line credits nothing (a wrong amount here would hand out
     money the card was never charged).
     """
     tx = tx or {}
@@ -175,10 +221,13 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     if not tid:
         return {"credited": False, "detail": "no transaction id"}
     cents = 0
-    fn = getattr(pp, "wallet_amount", None)
+    # What was paid, not the first item's sticker: every wallet line times its
+    # quantity, less discounts, never above the dollars charged (see
+    # payments_paddle.wallet_cents).
+    fn = getattr(pp, "wallet_cents", None)
     if callable(fn):
         try:
-            cents = int(fn(tx.get("price_id") or "") or 0)
+            cents = int(fn(tx) or 0)
         except (TypeError, ValueError):
             cents = 0
     if cents <= 0:
@@ -195,10 +244,65 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     if not uid:
         return {"credited": False, "detail": "transaction names no account"}
     usd = cents / 100.0
-    if not credit_once(conn, 
+    try:
+        fresh = credit_once(conn,
             tid, "wallet", uid, tid, cents, "paddle transaction",
             lambda eid: accounting.topup(
                 conn, uid, usd, currency="USD", entry_id=eid,
-                note="wallet +$%.2f (%s)" % (usd, tid))):
+                note="wallet +$%.2f (%s)" % (usd, tid)))
+    except accounting.WrongUnit:
+        return {"credited": False, "detail": HELD_DETAIL, "user": uid}
+    if not fresh:
         return {"credited": False, "detail": "already credited", "user": uid}
     return {"credited": True, "user": uid, "usd": usd}
+
+
+REFUND_ACTIONS = ("refund", "chargeback")
+
+
+def record_refund(conn, adj):
+    """Put a refund or chargeback of a wallet load where support will see it.
+
+    Recorded, not debited. The money has gone back to the card, but some of
+    the load may already be spent on audio that exists, and accounting.adjust
+    refuses to take a balance below zero; a clawback that guessed would either
+    fail half-way or charge the reader for a run they already paid for. So
+    the wallet history gets a zero-delta "refund" row naming the transaction
+    and the amount, the server log gets an ALERT, and support decides with
+    adjust(). Once per adjustment id: Paddle sends created and updated for
+    the same one. Only approved refunds and chargebacks of a transaction we
+    credited are recorded; a pending one may still be rejected.
+    """
+    adj = adj or {}
+    action = adj.get("action") or ""
+    if action not in REFUND_ACTIONS:
+        return {"recorded": False, "detail": "not a refund"}
+    if (adj.get("status") or "") != "approved":
+        return {"recorded": False, "detail": "not approved yet"}
+    tid = (adj.get("transaction_id") or "").strip()
+    paid = conn.execute(
+        "SELECT user_id, chars FROM payment_events WHERE id=? AND kind='wallet'",
+        (tid,)).fetchone() if tid else None
+    if not paid or not paid["user_id"]:
+        return {"recorded": False, "detail": "not a wallet load"}
+    uid = paid["user_id"]
+    aid = (adj.get("adjustment_id") or "").strip() or tid
+    amount = int(adj.get("amount_cents") or 0) / 100.0
+    unit = (adj.get("currency") or "usd").upper()
+    note = ("Paddle %s of %.2f %s approved for %s (%s); credited %.2f USD, "
+            "wallet not debited, for support to review"
+            % (action, amount, unit, tid, aid, int(paid["chars"] or 0) / 100.0))
+    try:
+        accounting._entry(conn, uid, "refund", 0.0, "USD", None, None, note,
+                          entry_id="refund:" + aid)
+        conn.commit()
+    except Exception as e:
+        if not db.is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {"recorded": False, "detail": "already recorded", "user": uid}
+    print("fireside: ALERT %s (user %s)" % (note, uid), file=sys.stderr)
+    return {"recorded": True, "user": uid, "action": action}

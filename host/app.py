@@ -26,6 +26,7 @@ Endpoints (JSON unless noted):
 """
 
 import inspect
+import ipaddress
 import json
 import os
 import sys
@@ -106,6 +107,46 @@ class App(DisambigRoutes, StaticRoutes, LibraryRoutes, RenderRoutes, BillingRout
         """The signed-in user wins over any user id the client passed in."""
         return ((q or {}).get("_user") or (body or {}).get("user")
                 or (q or {}).get("user") or "")
+
+    # ---- ownership: the one guard every book and job route goes through ------
+    # A book id or a job id is not a permission. Before these, most routes that
+    # took one acted on it for whoever asked, so a signed-in account could
+    # render into (and pay for) another's book, read its text and audio, and
+    # replace its cover.
+    #
+    # The rules, in one place:
+    #   * Not yours reads exactly like not there: None, which the routes answer
+    #     with 404. A 403 would confirm that a guessed id is someone's book.
+    #   * An admin gets no way into another account's books. The admin screens
+    #     manage accounts; a shelf's contents are the reader's own. A job is the
+    #     exception, as it already was for cancel: stopping (and so seeing) a
+    #     runaway render is an operator's job.
+    #   * With require_auth on, the gate has already put a session user in
+    #     every request that gets here, so uid is never empty. With it off
+    #     (--open) identity is whatever the caller says; an anonymous caller is
+    #     the box's own user and is let through, because refusing it would only
+    #     break the single-user page. A caller who names a user is held to it.
+    def _anonymous_open(self, uid):
+        return not uid and not self.require_auth
+
+    def _own_book(self, uid, book_id):
+        """The book if this caller may act on it, else None."""
+        bk = library.get_book(self.conn, book_id) if book_id else None
+        if not bk:
+            return None
+        if (uid and bk.get("user_id") == uid) or self._anonymous_open(uid):
+            return bk
+        return None
+
+    def _own_job(self, uid, job_id):
+        """The job if this caller started it (or is an admin), else None."""
+        j = jobs.job(self.conn, job_id) if job_id else None
+        if not j:
+            return None
+        if (uid and (j["user_id"] == uid or auth.is_admin(self.conn, uid))) \
+                or self._anonymous_open(uid):
+            return j
+        return None
 
     def _limit(self, limiter, key):
         """False when this caller has used up its allowance."""
@@ -359,6 +400,9 @@ def signature_header(headers, provider_id="stripe"):
 
 # reachable without a session even when auth is required: the page, its health,
 # the sign-in surface, and the browser's cache of who it is.
+# returned by _doors when the path is not one of the unauthenticated doors
+_NO_DOOR = object()
+
 PUBLIC_ROUTES = {"/", "/index.html", "/i18n.js", "/favicon.ico", "/health", "/auth/providers",
                  "/auth/policy", "/auth/forgot", "/auth/reset", "/me", "/plans",
                  "/privacy", "/terms", "/refunds", "/delete-account", "/pricing",
@@ -408,9 +452,34 @@ _OAUTH_COOKIES = {"state": auth.STATE_COOKIE, "link": auth.LINK_COOKIE,
                   "pkce": auth.PKCE_COOKIE}
 
 
+# Response bodies are written in slices this big. sendall() treats the socket
+# timeout as a deadline for the whole call, so one write of a chapter to a slow
+# phone would time out mid-body; per slice, the timeout means "no progress".
+WRITE_CHUNK = 64 * 1024
+
+
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "fireside-host/2"
+
+        def _write_body(self, data):
+            view = memoryview(data)
+            for i in range(0, len(view), WRITE_CHUNK):
+                self.wfile.write(view[i:i + WRITE_CHUNK])
+
+        def end_headers(self):
+            # Every response, whatever wrote it (json, a page, raw bytes, a
+            # redirect, an error): the browser takes the Content-Type it was
+            # given and does not sniff its way from bytes to a runnable page.
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # Nothing frames this app's pages (the UI and the Android shell
+            # load them top-level), so no other site may either: a signed-in
+            # page under someone else's transparent frame turns their clicks
+            # into ours. CSP is the standard; X-Frame-Options covers older
+            # WebViews that ignore frame-ancestors.
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
 
         # ---- cookies + redirects ---------------------------------------------
         def _cookie(self, name):
@@ -436,6 +505,50 @@ def make_handler(app):
             if proto not in ("http", "https"):
                 proto = "http"
             return proto + "://" + (self.headers.get("Host") or "127.0.0.1:8788")
+
+        def _link_base(self):
+            """The origin for a link that carries a secret, or None.
+
+            A reset mail and an OAuth redirect_uri send a token to whatever
+            origin they name, and Host is whatever the client typed: a forgot
+            request for someone else's address with a forged Host mailed them
+            a real token pointing at the forger. So Host never decides it.
+
+            FIRESIDE_BASE_URL when it is set. Without it a hosted box has no
+            origin it can vouch for, and says so (None) rather than guess. A
+            local box uses Host only when it names the address this request
+            actually arrived on (localhost too, on loopback), else that address.
+            """
+            env = (os.environ.get("FIRESIDE_BASE_URL") or "").strip()
+            if env:
+                return env.rstrip("/")
+            if app.hosted:
+                return None
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+            if proto not in ("http", "https"):
+                proto = "http"
+            local_ip, local_port = self.connection.getsockname()[:2]
+            ours = {local_ip.lower()}
+            try:
+                if ipaddress.ip_address(local_ip).is_loopback:
+                    ours.add("localhost")
+            except ValueError:
+                pass
+            host = (self.headers.get("Host") or "").strip()
+            try:
+                named = urllib.parse.urlsplit("//" + host)
+                port = named.port or (443 if proto == "https" else 80)
+                if (named.hostname or "") in ours and port == local_port:
+                    return proto + "://" + host
+            except ValueError:
+                pass                            # a Host that does not even parse
+            shown = "[%s]" % local_ip if ":" in local_ip else local_ip
+            return "%s://%s:%d" % (proto, shown, local_port)
+
+        def _no_link_base(self, what):
+            print("refused %s: FIRESIDE_BASE_URL is not set on this hosted "
+                  "deployment, and the request's Host header cannot be trusted "
+                  "to name it" % what, flush=True)
 
         def _cookie_str(self, name, value, path="/", max_age=None):
             c = "%s=%s; Path=%s; HttpOnly; SameSite=Lax" % (name, value, path)
@@ -556,8 +669,12 @@ def make_handler(app):
             pid, action = parts[1], parts[2]
             if pid not in app.auth.table:
                 return self.send_error(404)
+            base = self._link_base()
+            if base is None:
+                self._no_link_base("oauth")
+                return self.send_error(503, "sign-in is not configured on this server")
             try:
-                redirect_uri = self._base_url() + "/auth/%s/callback" % pid
+                redirect_uri = base + "/auth/%s/callback" % pid
                 if action == "start":
                     link = _truthy(q.get("link"))
                     # ?app=1 means the browser tab was opened by the Android
@@ -672,11 +789,13 @@ def make_handler(app):
                 json.dumps(hand) + ")}catch(e){}},120)</script>")
             return self._json(200, {"_html": page})
 
-        def _dispatch(self, routes):
-            from urllib.parse import urlparse, parse_qs
-            u = urlparse(self.path)
-            path = u.path.rstrip("/") or "/"
-            parts = path.strip("/").split("/")
+        def _doors(self, path, parts, u):
+            """The unauthenticated doors and the payment webhook.
+
+            Returns _NO_DOOR when the path is not one of them. Any other return,
+            including the None a sent response leaves, means it was handled.
+            """
+            from urllib.parse import parse_qs
             # before the /auth/<provider>/<action> branch: "app" is not a provider
             if self.command == "GET" and path in ("/auth/app/session",
                                                   "/auth/app/done"):
@@ -756,10 +875,17 @@ def make_handler(app):
                 if err:
                     return self._json(err[0], {"error": err[1]})
                 email = (body.get("email") or "").strip().lower()
+                base = self._link_base()
+                if base is None:
+                    # No origin to put in the link, so no token is minted. The
+                    # answer does not depend on the address, so it still says
+                    # nothing about who has an account.
+                    self._no_link_base("password reset mail")
+                    return self._json(200, {"ok": True, "mail": False})
                 res = auth.request_password_reset(app.conn, email)
                 if res:
                     tok, username = res
-                    link = self._base_url() + "/?reset=" + quote(tok)
+                    link = base + "/?reset=" + quote(tok)
                     mailer.send(
                         email, "Reset your fireside password",
                         "Hi %s,\n\nSomeone asked to reset the password for your "
@@ -794,6 +920,24 @@ def make_handler(app):
                 sig = signature_header(self.headers, pid)
                 status, body = app.payment_webhook(payload, sig, pid)
                 return self._json(status, body)
+            return _NO_DOOR
+
+        def _dispatch(self, routes):
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(self.path)
+            path = u.path.rstrip("/") or "/"
+            parts = path.strip("/").split("/")
+            # The doors run before routing, so no handler's try covers them. An
+            # unguarded raise (anything but the AuthError they expect) closes the
+            # connection with no status and no traceback, the same silent failure
+            # the session lookup below guards against. Answer 500 with a ref.
+            try:
+                handled = self._doors(path, parts, u)
+            except Exception:
+                return self._json(500, {"error": "internal error",
+                                        "ref": self._log_fault()})
+            if handled is not _NO_DOOR:
+                return handled
             name = routes.get(path)
             if name is None:
                 return self.send_error(404)
@@ -860,7 +1004,7 @@ def make_handler(app):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                self._write_body(raw)
             elif isinstance(payload, dict) and "_raw" in payload:
                 raw = payload["_raw"]
                 # Media asks for a slice; a body shorter than the file it asked
@@ -882,7 +1026,7 @@ def make_handler(app):
                     self.send_header("Cache-Control", payload["_cache"])
                 self.send_header("X-Checksum", payload.get("checksum", ""))
                 self.end_headers()
-                self.wfile.write(body)
+                self._write_body(body)
             else:
                 self._json(status, payload)
 
@@ -948,13 +1092,57 @@ def hosted_from(flag=False):
     return bool(flag) or _truthy(os.environ.get("FIRESIDE_HOSTED"))
 
 
+def _positive_env(name, default, kind):
+    """`kind(os.environ[name])` when that is a positive number, else `default`."""
+    try:
+        v = kind(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return v if v > 0 else default
+
+
+class Server(ThreadingHTTPServer):
+    # The stdlib backlog is 5. One page load opens a dozen requests at once
+    # (shell, library, covers, progress), so a burst on a cold box got refused
+    # connections and SYN retransmits that read as a slow server.
+    request_queue_size = 128
+    daemon_threads = True       # a stuck request must not hold up a shutdown
+def resolve_require_auth(hosted, require_flag, open_flag, env):
+    """Decide whether requests need a session. Returns (require, warning).
+
+    Open is a development convenience, so it only applies when nothing stronger
+    was said: a hosted box, or auth asked for by name (--require-auth,
+    FIRESIDE_REQUIRE_AUTH), always requires a session. Letting a stray
+    FIRESIDE_OPEN=1 in a container's environment win would serve every
+    account's library with no login. When both are given, say which one lost.
+    """
+    wants_open = bool(open_flag) or _truthy(env.get("FIRESIDE_OPEN"))
+    explicit = bool(require_flag) or _truthy(env.get("FIRESIDE_REQUIRE_AUTH"))
+    if not (hosted or explicit):
+        return (not wants_open), None
+    warning = None
+    if wants_open:
+        why = "this server is hosted" if hosted else "authentication was required"
+        warning = ("warning: --open / FIRESIDE_OPEN is ignored because %s; "
+                   "sessions are still required" % why)
+    return True, warning
+
+
 def serve(app=None, port=8788, host="127.0.0.1"):
     # The app applies the settings saved in the DB into the environment, so it
     # has to exist before the provider is registered; otherwise a key saved on
     # the admin screen is invisible until the next deploy.
     app = app or App()
     payments.load()      # register the payment provider named by FIRESIDE_PAYMENT_PROVIDER
-    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    handler = make_handler(app)
+    # Without a timeout a client that connects and goes quiet holds its thread
+    # forever. The timeout bounds each socket operation, not the request: a
+    # slow upload keeps going as long as bytes keep arriving, and a long
+    # chapter download is written in WRITE_CHUNK slices for the same reason.
+    handler.timeout = _positive_env("FIRESIDE_HTTP_TIMEOUT", 60, float)
+    server_cls = type("Server", (Server,), {
+        "request_queue_size": _positive_env("FIRESIDE_HTTP_BACKLOG", 128, int)})
+    httpd = server_cls((host, port), handler)
     return app, httpd
 
 
@@ -978,13 +1166,13 @@ if __name__ == "__main__":
     if args.data:                      # one knob sets DB + blob root alike
         os.environ["FIRESIDE_DATA"] = args.data
     # A session is required unless the operator explicitly opens the server
-    # (--open / FIRESIDE_OPEN=1). --require-auth / --hosted still force it on.
+    # (--open / FIRESIDE_OPEN=1) and nothing stronger (hosted, require-auth)
+    # says otherwise.
     hosted = hosted_from(args.hosted)
-    require = args.require_auth or hosted or (not args.open)
-    if _truthy(os.environ.get("FIRESIDE_REQUIRE_AUTH")):
-        require = True
-    if _truthy(os.environ.get("FIRESIDE_OPEN")):
-        require = False
+    require, warning = resolve_require_auth(hosted, args.require_auth, args.open,
+                                            os.environ)
+    if warning:
+        print(warning, file=sys.stderr)
     app, httpd = serve(App(plugins_root=args.plugins, storage_id=args.storage,
                            hosted=hosted, require_auth=require),
                        args.port, args.host)
