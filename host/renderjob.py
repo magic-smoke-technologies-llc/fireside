@@ -116,6 +116,7 @@ def _only(row):
 
 def _run_with(conn, host, job_id, echo=print):
     """Run the job row `job_id` to completion. Returns a POSIX exit code."""
+    res_id = ""
     try:
         row = jobs.job(conn, job_id)
         if not row:
@@ -181,6 +182,12 @@ def _run_with(conn, host, job_id, echo=print):
             jobs.mark_error(conn, job_id, "%s: %s" % (type(e).__name__, e))
         except Exception:
             pass
+        # The run will not settle its hold now, so give it back; one it did
+        # settle before failing (a later step raised) is left as it is.
+        try:
+            accounting.release_unsettled(conn, res_id, "render failed: " + job_id)
+        except Exception as e2:
+            echo("job %s: could not release its hold: %s" % (job_id, e2))
         echo("job %s failed: %s" % (job_id, e))
         return 1
 

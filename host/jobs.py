@@ -12,7 +12,7 @@ import time
 import json
 import uuid
 
-from host import chunks, disambig, library, pron
+from host import accounting, chunks, disambig, library, pron
 from host.db import now
 
 
@@ -173,6 +173,12 @@ def sweep_stale(conn, stale_seconds=0, worker=None):
     Container Apps Job, a detached local process) may still be running while a
     new replica boots, and sweeping it would throw away a live render. Callers
     sweep request rows with a zero window and worker rows with a long one.
+
+    A swept run will never settle, and resuming it reserves afresh, so the hold
+    it took on the reader's credit is given back here. Rows are stalled one at
+    a time with the sweep's own conditions still in force, and only a row this
+    sweep actually stalled has its hold released: a worker that touched its row
+    between the look and the update is alive and keeps it.
     """
     ts = now()
     msg = "interrupted; converted chapters are kept, run the convert again to resume"
@@ -186,16 +192,21 @@ def sweep_stale(conn, stale_seconds=0, worker=None):
     if stale_seconds and stale_seconds > 0:
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                time.gmtime(time.time() - stale_seconds))
+        where += " AND updated_at < ?"
+        args += (cutoff,)
+    rows = conn.execute("SELECT id, reservation_id FROM jobs" + where, args).fetchall()
+    swept = 0
+    for r in rows:
         cur = conn.execute(
-            "UPDATE jobs SET status='stalled',error=?,updated_at=?"
-            + where + " AND updated_at < ?",
-            (msg, ts) + args + (cutoff,))
-    else:
-        cur = conn.execute(
-            "UPDATE jobs SET status='stalled',error=?,updated_at=?" + where,
-            (msg, ts) + args)
-    conn.commit()
-    return getattr(cur, "rowcount", 0) or 0
+            "UPDATE jobs SET status='stalled',error=?,updated_at=?" + where + " AND id=?",
+            (msg, ts) + args + (r["id"],))
+        conn.commit()
+        if (getattr(cur, "rowcount", 0) or 0) != 1:
+            continue                    # it moved on between the look and the update
+        swept += 1
+        accounting.release_unsettled(conn, r["reservation_id"] or "",
+                                     "run interrupted: " + r["id"])
+    return swept
 
 
 def render_key(text_ref, provider, voice, model, speed, extra=""):

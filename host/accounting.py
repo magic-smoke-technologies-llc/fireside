@@ -212,6 +212,35 @@ def release(conn, res_id, reason="released"):
     return "released"
 
 
+def release_unsettled(conn, res_id, reason="run failed"):
+    """Give back a hold its run never settled, and leave any other state alone.
+
+    This is what a run that fails, or that the boot sweep finds dead, calls on
+    its way out, so the quoted credit does not stay held for good. Only a
+    'reserved' hold is released: a 'pending' one is a charge the provider could
+    not yet confirm and may still be owed, and a settled or released one is
+    already closed. The state change is one conditional UPDATE, so two
+    releases of the same hold (a failing run and the boot sweep) write the
+    ledger once.
+
+    Returns the reservation's state afterwards, or None when there is no such
+    reservation (a free run has none; callers need not check first).
+    """
+    if not res_id:
+        return None
+    r = conn.execute("SELECT user_id,currency,state FROM reservations WHERE id=?",
+                     (res_id,)).fetchone()
+    if not r:
+        return None
+    cur = conn.execute("UPDATE reservations SET state='released',updated_at=? "
+                       "WHERE id=? AND state='reserved'", (now(), res_id))
+    if (getattr(cur, "rowcount", 0) or 0) == 1:
+        _entry(conn, r["user_id"], "release", 0.0, r["currency"], None, None, reason)
+        conn.commit()
+        return "released"
+    return _get(conn, res_id)["state"]
+
+
 def ledger_entries(conn, user_id):
     rows = conn.execute("SELECT * FROM ledger WHERE user_id=? ORDER BY created_at",
                         (user_id,))
