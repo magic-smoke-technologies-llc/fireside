@@ -534,15 +534,15 @@ def spend_recovery_code(conn, user_id, code):
     h = _rc_hash(code)
     if not user_id or not h:
         return False
-    row = conn.execute("SELECT used_at FROM twofa_recovery"
-                       " WHERE user_id=? AND code_hash=?", (user_id, h)).fetchone()
-    if row is None or int(row["used_at"] or 0):
-        return False
-    conn.execute("UPDATE twofa_recovery SET used_at=?"
-                 " WHERE user_id=? AND code_hash=? AND used_at=0",
-                 (int(time.time()), user_id, h))
+    # The check and the spend are one statement. A read first and a write
+    # after let two requests carrying the same code both pass the read before
+    # either wrote, and both were let in. Only the request whose UPDATE moved
+    # the row from unused to used has spent the code.
+    cur = conn.execute("UPDATE twofa_recovery SET used_at=?"
+                       " WHERE user_id=? AND code_hash=? AND used_at=0",
+                       (int(time.time()), user_id, h))
     conn.commit()
-    return True
+    return (getattr(cur, "rowcount", 0) or 0) == 1
 
 
 def begin_enroll(conn, user_id, account=""):
