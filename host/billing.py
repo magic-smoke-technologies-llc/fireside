@@ -12,7 +12,7 @@ is still the authority on status and period; this module holds the count.
 
 import time
 
-from host.db import now
+from host.db import is_duplicate, now
 
 STORAGE_ADDON = "storage"
 
@@ -429,12 +429,39 @@ def project(conn, uid):
                   cancel_at=cancel_at)
 
 
-def apply_event(conn, event):
+def _record_event(conn, eid, etype, occurred, kind):
+    """Mark a Paddle event applied. A duplicate means a concurrent delivery
+    of the same event finished first, which is the same outcome."""
+    try:
+        conn.execute(
+            "INSERT INTO paddle_events (event_id, event_type, occurred_at, kind, "
+            "received_at) VALUES (?,?,?,?,?)",
+            (eid, etype, occurred or "", kind, now()))
+        conn.commit()
+    except Exception as e:
+        if not is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def apply_event(conn, event, then=None):
     """Apply one normalized, already-verified event. Idempotent by event id.
 
     The provider verified the signature; this function only records what it said
     and lets the projection decide access. Unknown kinds are acknowledged so the
     sender stops retrying them.
+
+    `then(out)`, when given, is the caller's part of the event (the wallet
+    credit for a transaction) and runs before the event is recorded. The id is
+    written only after every effect has landed: it used to be committed first,
+    so a credit that raised answered 500, Paddle retried the same id, and the
+    retry was told "already applied" while the buyer's wallet never moved. Re-
+    running an incomplete event is safe because each effect is idempotent on
+    its own: the mirror is an upsert and the wallet credit is claimed per
+    transaction id (paymentapply.credit_once).
     """
     ev = event or {}
     eid = (ev.get("event_id") or "").strip()
@@ -447,11 +474,16 @@ def apply_event(conn, event):
         if seen:
             out["detail"] = "already applied"
             return out
-        conn.execute(
-            "INSERT INTO paddle_events (event_id, event_type, occurred_at, kind, "
-            "received_at) VALUES (?,?,?,?,?)",
-            (eid, etype, ev.get("occurred_at") or "", kind, now()))
-        conn.commit()
+    _apply_effects(conn, ev, out)
+    if then is not None:
+        then(out)
+    if eid:
+        _record_event(conn, eid, etype, ev.get("occurred_at"), kind)
+    return out
+
+
+def _apply_effects(conn, ev, out):
+    kind = out["kind"]
     cust = ev.get("customer") or None
     if cust and (cust.get("customer_id") or "").strip():
         out["customer"] = link_customer(conn, cust["customer_id"],
@@ -476,4 +508,3 @@ def apply_event(conn, event):
         out["applied"] = bool(out["transaction"])
     else:
         out["detail"] = "ignored event type"
-    return out

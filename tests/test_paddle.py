@@ -932,6 +932,75 @@ class TestWalletCredit(unittest.TestCase):
         self.assertFalse(out["wallet"]["credited"])
         self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 0)
 
+    def test_a_delivery_that_failed_to_credit_is_credited_by_the_retry(self):
+        """The event id was recorded before the wallet moved, so a credit that
+        raised answered 500, Paddle retried the same event id, and the retry
+        was told "already applied": the buyer paid and the balance never
+        moved. The event counts as applied only once its effects landed."""
+        real = self.accounting.topup
+        calls = []
+
+        def flaky(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("database went away mid-credit")
+            return real(*a, **kw)
+
+        self.accounting.topup = flaky
+        try:
+            with self.assertRaises(RuntimeError):
+                self.post(tx_event())
+            self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 0)
+            # Paddle retries the same notification id after the 500.
+            status, out = self.post(tx_event())
+        finally:
+            self.accounting.topup = real
+        self.assertEqual(status, 200, out)
+        self.assertNotEqual(out.get("detail"), "already applied", out)
+        self.assertTrue(out["wallet"]["credited"], out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+
+    def test_a_replay_after_success_changes_nothing(self):
+        status, out = self.post(tx_event())
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["wallet"]["credited"])
+        status, out = self.post(tx_event())
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["detail"], "already applied")
+        self.assertNotIn("wallet", out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        n = self.app.conn.execute(
+            "SELECT COUNT(*) AS n FROM paddle_events").fetchone()["n"]
+        self.assertEqual(n, 1)
+
+
+class TestEventRecordedAfterEffects(unittest.TestCase):
+    """A mirror write that fails must not leave the event marked applied."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.conn = connect(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_a_mirror_failure_is_reapplied_by_the_retry(self):
+        ev = sub_event("subscription.created")
+        real = billing.mirror_subscription
+
+        def boom(conn, sub):
+            raise RuntimeError("disk full")
+
+        billing.mirror_subscription = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                billing.apply_event(self.conn, normalize_event(ev))
+        finally:
+            billing.mirror_subscription = real
+        out = billing.apply_event(self.conn, normalize_event(ev))
+        self.assertTrue(out["applied"], out)
+        self.assertTrue(billing.active(self.conn, "user_1"))
+
 
 class TestSignatureHeader(unittest.TestCase):
     """The webhook reads the header the provider actually sends.

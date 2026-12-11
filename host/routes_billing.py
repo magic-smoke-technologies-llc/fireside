@@ -608,11 +608,14 @@ class BillingRoutes:
             # A provider whose events ARE the state (Paddle) hands the core one
             # normalized shape and the core mirrors it. There is no session to
             # re-read and no price is computed here, only what Paddle said.
-            # Idempotency is the event id, so a retry or a replay is a no-op.
-            out = billing.apply_event(self.conn, norm(event) or {})
-            if out.get("kind") == "transaction" and out.get("transaction"):
-                out["wallet"] = self._credit_wallet_tx(pp, out["transaction"],
-                                                       out.get("customer"))
+            # Idempotency is the event id, so a replay is a no-op. The credit
+            # runs inside apply_event, before the id is recorded: a credit that
+            # raises leaves the event unapplied, so Paddle's retry pays it.
+            def credit(out):
+                if out.get("kind") == "transaction" and out.get("transaction"):
+                    out["wallet"] = self._credit_wallet_tx(
+                        pp, out["transaction"], out.get("customer"))
+            out = billing.apply_event(self.conn, norm(event) or {}, then=credit)
             return 200, out
         ref = ""
         rfn = getattr(pp, "webhook_reference", None)
