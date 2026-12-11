@@ -2239,9 +2239,14 @@ if ($('#wsubtabs')) document.querySelectorAll('#wsubtabs button').forEach(b => b
   const sel = $('#langsel'), I = window.FS_I18N;
   if (!sel || !I) return;
   const list = (I.locales && I.locales.length) ? I.locales : [{ code: I.locale, name: I.locale }];
-  sel.innerHTML = list.map(l =>
-    '<option value="' + l.code + '"' + (l.code === I.locale ? ' selected' : '') + '>' +
-    (l.dir === 'rtl' ? l.name + ' (RTL)' : l.name) + '</option>').join('');
+  // Names are data: built with the DOM, never spliced into markup.
+  sel.textContent = '';
+  list.forEach(l => {
+    const o = document.createElement('option');
+    o.value = l.code; o.selected = l.code === I.locale;
+    o.textContent = l.dir === 'rtl' ? l.name + ' (RTL)' : l.name;
+    sel.append(o);
+  });
   sel.onchange = () => I.setLocale(sel.value);
 })();
 

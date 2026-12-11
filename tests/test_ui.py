@@ -267,6 +267,43 @@ class TestBootSafetyNet(unittest.TestCase):
                          "index.html reaches for ids that do not exist")
 
 
+class TestInnerHtmlStaysConstant(unittest.TestCase):
+    """innerHTML in the app script is fed only constants.
+
+    Language names, book titles and voice names are data, and data goes in with
+    textContent or createElement. A constant (a string literal, or an ALL_CAPS
+    table such as the sign-in marks) cannot carry markup from outside, so it
+    is the only thing allowed on the right of an innerHTML assignment.
+    """
+
+    CONSTANT = (r"""(?:'[^'
+]*'|"[^"
+]*"|[A-Z][A-Z0-9_]*(?:\[[^\]
+]*\])?"""
+                r"""(?:\s*\|\|\s*'')?)""")
+
+    def _html(self):
+        with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_innerhtml_assignment_is_a_constant(self):
+        bad = []
+        for n, line in enumerate(self._html().splitlines(), 1):
+            for m in re.finditer(r"\.innerHTML\s*(\+?=)(?!=)\s*(.*)", line):
+                if not re.match(self.CONSTANT + r"\s*(?:;|\}|$)", m.group(2)):
+                    bad.append("line %d: %s" % (n, line.strip()[:120]))
+        self.assertEqual(bad, [], "innerHTML takes constants only; use "
+                         "createElement/textContent for data")
+
+    def test_language_picker_builds_options_with_the_dom(self):
+        html = self._html()
+        start = html.index("const sel = $('#langsel')")
+        block = html[start:html.index("sel.onchange", start)]
+        self.assertNotIn("innerHTML", block)
+        self.assertIn("createElement('option')", block)
+        self.assertIn("textContent", block)
+
+
 class TestClaimEndpoints(unittest.TestCase):
     """The collision-proof door over real HTTP: describe, then confirm by password."""
 
