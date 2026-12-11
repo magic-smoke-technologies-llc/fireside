@@ -467,6 +467,20 @@ def make_handler(app):
             for i in range(0, len(view), WRITE_CHUNK):
                 self.wfile.write(view[i:i + WRITE_CHUNK])
 
+        def end_headers(self):
+            # Every response, whatever wrote it (json, a page, raw bytes, a
+            # redirect, an error): the browser takes the Content-Type it was
+            # given and does not sniff its way from bytes to a runnable page.
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # Nothing frames this app's pages (the UI and the Android shell
+            # load them top-level), so no other site may either: a signed-in
+            # page under someone else's transparent frame turns their clicks
+            # into ours. CSP is the standard; X-Frame-Options covers older
+            # WebViews that ignore frame-ancestors.
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
+
         # ---- cookies + redirects ---------------------------------------------
         def _cookie(self, name):
             raw = self.headers.get("Cookie", "")

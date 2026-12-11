@@ -264,9 +264,13 @@ class TestCovers(Base):
         bid = self.import_book()
         s, _ = self.app.put_cover({}, {"user": "u1", "book": bid, "data_b64": ""})
         self.assertEqual(s, 400)
+        # Was: an upload is trusted, not sniffed (200). That trust is what let an
+        # HTML or SVG "cover" run script on this origin, so the rule changed:
+        # bytes that are not a raster image are refused. See
+        # tests/test_cover_is_an_image.py for the behaviour in full.
         s, out = self.app.put_cover({}, {"user": "u1", "book": bid,
                                          "data_b64": "aGk="})
-        self.assertEqual(s, 200, out)     # an upload is trusted, not sniffed
+        self.assertEqual(s, 415, out)
         big = "A" * (self.app.COVER_MAX_BYTES * 2)
         s, _ = self.app.put_cover({}, {"user": "u1", "book": bid, "data_b64": big})
         self.assertIn(s, (413, 400))
