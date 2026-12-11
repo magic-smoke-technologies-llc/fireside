@@ -506,5 +506,8 @@ def _apply_effects(conn, ev, out):
     elif kind == "transaction":
         out["transaction"] = ev.get("transaction") or {}
         out["applied"] = bool(out["transaction"])
+    elif kind == "adjustment":
+        out["adjustment"] = ev.get("adjustment") or {}
+        out["applied"] = bool(out["adjustment"])
     else:
         out["detail"] = "ignored event type"
