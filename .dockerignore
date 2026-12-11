@@ -10,3 +10,21 @@ out
 .venv
 venv
 .DS_Store
+
+# development and release material the running app never reads (no runtime code
+# opens these paths; docs/ is only named in comments and docstrings).
+# tools/ is deliberately KEPT: tools/reset_2fa.py is run inside the container.
+tests
+tests_ui
+android-shell
+docs
+.serena
+Claude outputs
+.coveragerc
+.gitignore
+# Unraid Community Applications listing, not used by the image
+templates
+ca_profile.xml
+start_reader.*
+.env
+.env.*
