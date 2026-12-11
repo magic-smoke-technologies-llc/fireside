@@ -96,14 +96,6 @@ class DisambigRoutes:
                 return p.obj
         return None
 
-    def _own_book(self, uid, book_id):
-        """This account owns this book, or None. Every model-pass route goes
-        through here: a book id is not a permission."""
-        bk = library.get_book(self.conn, book_id) or {}
-        if not bk or bk.get("user_id") != uid:
-            return None
-        return bk
-
     def _empty_model_state(self):
         return {"book": "", "available": disambig.configured(), "optin": False,
                 "status": "", "words": 0, "rules": [], "note": "",

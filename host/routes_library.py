@@ -429,6 +429,8 @@ class LibraryRoutes:
         return bookmeta.cover_by_isbn(isbn)
 
     def cover_get(self, q, body):
+        if not self._own_book(self._uid(q, body), q.get("book", "")):
+            return 404, {"error": "no cover"}
         got = library.cover(self.conn, self.storage, q.get("book", ""))
         if not got:
             return 404, {"error": "no cover"}
@@ -437,7 +439,7 @@ class LibraryRoutes:
 
     def put_cover(self, q, body):
         book_id = body.get("book", "")
-        book = library.get_book(self.conn, book_id)
+        book = self._own_book(self._uid(q, body), book_id)
         if not book:
             return 404, {"error": "no such book"}
         owner = book["user_id"]
@@ -470,7 +472,7 @@ class LibraryRoutes:
 
     def clear_cover(self, q, body):
         book_id = body.get("book", "")
-        if not library.get_book(self.conn, book_id):
+        if not self._own_book(self._uid(q, body), book_id):
             return 404, {"error": "no such book"}
         library.clear_cover(self.conn, book_id)
         return 200, {"ok": True, "cover": ""}
@@ -584,7 +586,7 @@ class LibraryRoutes:
 
     def cover_auto(self, q, body):
         book_id = body.get("book", "")
-        b = library.get_book(self.conn, book_id)
+        b = self._own_book(self._uid(q, body), book_id)
         if not b:
             return 404, {"error": "no such book"}
         isbn = b.get("isbn") or body.get("isbn") or (b.get("meta") or {}).get("isbn") or ""
@@ -621,7 +623,7 @@ class LibraryRoutes:
         is saved first (the panel just typed one); otherwise the stored one is
         used. The cover is fetched too, but only when the book has none."""
         book_id = body.get("book", "")
-        b = library.get_book(self.conn, book_id)
+        b = self._own_book(self._uid(q, body), book_id)
         if not b:
             return 404, {"error": "no such book"}
         isbn = self._norm_isbn(body.get("isbn"))

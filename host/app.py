@@ -107,6 +107,46 @@ class App(DisambigRoutes, StaticRoutes, LibraryRoutes, RenderRoutes, BillingRout
         return ((q or {}).get("_user") or (body or {}).get("user")
                 or (q or {}).get("user") or "")
 
+    # ---- ownership: the one guard every book and job route goes through ------
+    # A book id or a job id is not a permission. Before these, most routes that
+    # took one acted on it for whoever asked, so a signed-in account could
+    # render into (and pay for) another's book, read its text and audio, and
+    # replace its cover.
+    #
+    # The rules, in one place:
+    #   * Not yours reads exactly like not there: None, which the routes answer
+    #     with 404. A 403 would confirm that a guessed id is someone's book.
+    #   * An admin gets no way into another account's books. The admin screens
+    #     manage accounts; a shelf's contents are the reader's own. A job is the
+    #     exception, as it already was for cancel: stopping (and so seeing) a
+    #     runaway render is an operator's job.
+    #   * With require_auth on, the gate has already put a session user in
+    #     every request that gets here, so uid is never empty. With it off
+    #     (--open) identity is whatever the caller says; an anonymous caller is
+    #     the box's own user and is let through, because refusing it would only
+    #     break the single-user page. A caller who names a user is held to it.
+    def _anonymous_open(self, uid):
+        return not uid and not self.require_auth
+
+    def _own_book(self, uid, book_id):
+        """The book if this caller may act on it, else None."""
+        bk = library.get_book(self.conn, book_id) if book_id else None
+        if not bk:
+            return None
+        if (uid and bk.get("user_id") == uid) or self._anonymous_open(uid):
+            return bk
+        return None
+
+    def _own_job(self, uid, job_id):
+        """The job if this caller started it (or is an admin), else None."""
+        j = jobs.job(self.conn, job_id) if job_id else None
+        if not j:
+            return None
+        if (uid and (j["user_id"] == uid or auth.is_admin(self.conn, uid))) \
+                or self._anonymous_open(uid):
+            return j
+        return None
+
     def _limit(self, limiter, key):
         """False when this caller has used up its allowance."""
         return limiter is None or not key or limiter.allow(key)
