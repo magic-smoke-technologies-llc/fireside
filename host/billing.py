@@ -10,6 +10,7 @@ it adds bytes to whichever tier you are on instead of replacing it. The provider
 is still the authority on status and period; this module holds the count.
 """
 
+import sys
 import time
 
 from host.db import now
@@ -272,19 +273,22 @@ def customer_by_id(conn, customer_id):
 
 
 def _user_by_email(conn, email):
-    """The account an email belongs to, if we have one. Both sign-up paths are
-    checked: a local account and a linked identity. Never creates a user."""
+    """The account that has PROVEN it owns this email, if any. Never creates a
+    user.
+
+    Only an identity whose provider marked the address verified counts. A
+    password account's email is collected at sign-up and never verified
+    (auth.py), and this used to fall back to it: registering a buyer's
+    address with a password was enough to have their Paddle customer, and
+    the subscriptions and wallet loads that follow it, linked to you. The
+    same rule as auth.account_for_verified_email, compared case-blind
+    because Paddle does not normalize the address it sends."""
     e = (email or "").strip()
     if not e:
         return ""
     r = conn.execute(
-        "SELECT user_id FROM local_accounts WHERE LOWER(email)=LOWER(?) LIMIT 1",
-        (e,)).fetchone()
-    if r and r["user_id"]:
-        return r["user_id"]
-    r = conn.execute(
-        "SELECT user_id FROM identities WHERE LOWER(email)=LOWER(?) LIMIT 1",
-        (e,)).fetchone()
+        "SELECT user_id FROM identities WHERE LOWER(email)=LOWER(?) "
+        "AND email_verified=1 ORDER BY created_at LIMIT 1", (e,)).fetchone()
     return (r["user_id"] if r and r["user_id"] else "")
 
 
@@ -293,6 +297,13 @@ def link_customer(conn, customer_id, email="", user_id=""):
 
     A later event that omits the email or the metadata must not blank a known
     link, so this reads first and writes after rather than upserting blind.
+
+    Nor may a later event move it. The user id arrives in custom_data, which
+    the browser sets at checkout; a customer already linked to an account
+    stays with that account whatever a later event names, or a checkout made
+    with someone else's address could take over their customer (and with it
+    their portal, their renewals and their loads). A mismatch is logged for
+    support rather than applied.
     """
     cid = (customer_id or "").strip()
     if not cid:
@@ -301,8 +312,14 @@ def link_customer(conn, customer_id, email="", user_id=""):
     uid = (user_id or "").strip()
     mail = (email or "").strip()
     if row:
-        if not uid:
-            uid = row["user_id"] or _user_by_email(conn, mail or row["email"])
+        if row["user_id"]:
+            if uid and uid != row["user_id"]:
+                print("fireside: paddle customer %s is linked to %s; an event "
+                      "named %s and was not applied" % (cid, row["user_id"], uid),
+                      file=sys.stderr)
+            uid = row["user_id"]
+        elif not uid:
+            uid = _user_by_email(conn, mail or row["email"])
         if not mail:
             mail = row["email"] or ""
     elif not uid:
