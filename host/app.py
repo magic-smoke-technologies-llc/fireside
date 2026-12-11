@@ -948,6 +948,27 @@ def hosted_from(flag=False):
     return bool(flag) or _truthy(os.environ.get("FIRESIDE_HOSTED"))
 
 
+def resolve_require_auth(hosted, require_flag, open_flag, env):
+    """Decide whether requests need a session. Returns (require, warning).
+
+    Open is a development convenience, so it only applies when nothing stronger
+    was said: a hosted box, or auth asked for by name (--require-auth,
+    FIRESIDE_REQUIRE_AUTH), always requires a session. Letting a stray
+    FIRESIDE_OPEN=1 in a container's environment win would serve every
+    account's library with no login. When both are given, say which one lost.
+    """
+    wants_open = bool(open_flag) or _truthy(env.get("FIRESIDE_OPEN"))
+    explicit = bool(require_flag) or _truthy(env.get("FIRESIDE_REQUIRE_AUTH"))
+    if not (hosted or explicit):
+        return (not wants_open), None
+    warning = None
+    if wants_open:
+        why = "this server is hosted" if hosted else "authentication was required"
+        warning = ("warning: --open / FIRESIDE_OPEN is ignored because %s; "
+                   "sessions are still required" % why)
+    return True, warning
+
+
 def serve(app=None, port=8788, host="127.0.0.1"):
     # The app applies the settings saved in the DB into the environment, so it
     # has to exist before the provider is registered; otherwise a key saved on
@@ -978,13 +999,13 @@ if __name__ == "__main__":
     if args.data:                      # one knob sets DB + blob root alike
         os.environ["FIRESIDE_DATA"] = args.data
     # A session is required unless the operator explicitly opens the server
-    # (--open / FIRESIDE_OPEN=1). --require-auth / --hosted still force it on.
+    # (--open / FIRESIDE_OPEN=1) and nothing stronger (hosted, require-auth)
+    # says otherwise.
     hosted = hosted_from(args.hosted)
-    require = args.require_auth or hosted or (not args.open)
-    if _truthy(os.environ.get("FIRESIDE_REQUIRE_AUTH")):
-        require = True
-    if _truthy(os.environ.get("FIRESIDE_OPEN")):
-        require = False
+    require, warning = resolve_require_auth(hosted, args.require_auth, args.open,
+                                            os.environ)
+    if warning:
+        print(warning, file=sys.stderr)
     app, httpd = serve(App(plugins_root=args.plugins, storage_id=args.storage,
                            hosted=hosted, require_auth=require),
                        args.port, args.host)
