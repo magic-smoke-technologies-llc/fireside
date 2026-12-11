@@ -1828,8 +1828,9 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
       <button class="btn quiet" id="scovfilebtn" type="button" data-t="Upload a file…">Upload a file…</button>
       <button class="btn quiet" id="scovautobtn" type="button" hidden data-t="Find by ISBN">Find by ISBN</button>
       <button class="btn quiet" id="scovrmbtn" type="button" hidden data-t="Remove">Remove</button>
-      <input type="file" id="scovfile" accept="image/*" hidden>
+      <input type="file" id="scovfile" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
     </div>
+    <p class="small err" id="scovnote" role="alert" style="margin-top:6px"></p>
     <label style="margin-top:16px" data-t="Reading copies">Reading copies</label>
     <p class="small" id="scopiesnote"></p>
     <div id="scopies"></div>
@@ -6997,23 +6998,27 @@ $('#sfetch').onclick = async () => {
     $('#snote').textContent = T('Fetched from OpenLibrary.');
   } catch (err) { fail(err); }
 };
+// The settings dialog is a modal above the ribbon, the toasts and #err, so a
+// failure there is drawn behind it. A cover refusal (the server's 415 for a file
+// that is not a JPEG, PNG, GIF or WebP) is also written inside the dialog.
+function coverFail(err) { fail(err); $('#scovnote').textContent = errorText(err); }
 $('#scovurlbtn').onclick = async () => {
   const url = ($('#scovurl').value || '').trim();
   if (!url || !book) return;
-  $('#err').textContent = ''; busy(T('Setting the cover…'));
+  $('#err').textContent = ''; $('#scovnote').textContent = ''; busy(T('Setting the cover…'));
   try { await jpost('/cover', { book: book.id, url }); $('#scovurl').value = '';
     await settingsReload('Cover set.'); }
-  catch (err) { fail(err); }
+  catch (err) { coverFail(err); }
 };
 $('#scovfilebtn').onclick = () => { if (book) $('#scovfile').click(); };
 $('#scovfile').onchange = async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
-  if (!f || !book) return; $('#err').textContent = ''; busy(T('Setting the cover…'));
+  if (!f || !book) return; $('#err').textContent = ''; $('#scovnote').textContent = ''; busy(T('Setting the cover…'));
   try {
     const data_b64 = await fileB64(f);
     await jpost('/cover', { book: book.id, data_b64, mime: f.type || 'image/jpeg' });
     await settingsReload('Cover set.');
-  } catch (err) { fail(err); }
+  } catch (err) { coverFail(err); }
 };
 $('#scovautobtn').onclick = async () => {
   if (!book) return; $('#err').textContent = ''; busy(T('Looking for a cover…'));

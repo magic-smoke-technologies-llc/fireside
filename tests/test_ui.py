@@ -484,6 +484,35 @@ class TestBookPageConvert(unittest.TestCase):
         self.assertIn('id="npsrclink"', html)
         self.assertIn('data-t="From"', html)
 
+    def test_cover_picker_offers_only_what_the_server_accepts(self):
+        # The server takes JPEG, PNG, GIF and WebP covers and answers anything
+        # else with a 415. A picker that says image/* lets someone choose an
+        # SVG or TIFF only to be refused.
+        html = self._html()
+        m = re.search(r'<input[^>]*id="scovfile"[^>]*>', html)
+        self.assertTrue(m)
+        accept = re.search(r'accept="([^"]*)"', m.group(0))
+        self.assertTrue(accept, "the cover picker declares no accept list")
+        self.assertEqual(sorted(accept.group(1).split(",")),
+                         ["image/gif", "image/jpeg", "image/png", "image/webp"])
+
+    def test_cover_upload_shows_the_servers_refusal(self):
+        # A 415 from the server must reach the person, not vanish. The settings
+        # dialog is a modal (z-index 90) above the ribbon, the toasts and #err,
+        # so fail() alone draws behind it: the refusal has to be written inside
+        # the dialog as well.
+        html = self._html()
+        dlg = html[html.index('id="settingsdlg"'):]
+        self.assertIn('id="scovnote"', dlg[:dlg.index('id="srmallbtn"')])
+        h = html[html.index("$('#scovfile').onchange"):]
+        h = h[:h.index("$('#scovautobtn')")]
+        self.assertIn("coverFail(err)", h)
+        self.assertIn("function coverFail", html)
+        fn = html[html.index("function coverFail"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertIn("errorText(err)", fn)
+        self.assertIn("#scovnote", fn)
+
     def test_book_page_has_book_settings_panel(self):
         # one settings panel holds the metadata and the cover controls; the
         # lone "Set cover" button is gone.
