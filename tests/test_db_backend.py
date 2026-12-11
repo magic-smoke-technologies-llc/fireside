@@ -43,6 +43,21 @@ class Translate(unittest.TestCase):
         self.assertEqual(db.translate("SELECT * FROM t WHERE a=? AND b=?"),
                          "SELECT * FROM t WHERE a=%s AND b=%s")
 
+    def test_literal_percent_is_escaped_for_pymysql(self):
+        # pymysql runs `query % args` on every statement, so a literal % (a LIKE
+        # pattern) must be doubled or it is read as a format directive.
+        sql = "SELECT * FROM ledger WHERE user_id=? AND note LIKE '%absorbed overage%'"
+        out = db.translate(sql)
+        self.assertEqual(
+            out, "SELECT * FROM ledger WHERE user_id=%s AND note LIKE '%%absorbed overage%%'")
+        # and it survives the formatting step pymysql applies
+        self.assertEqual(out % ("u1",),
+                         "SELECT * FROM ledger WHERE user_id=u1 AND note LIKE '%absorbed overage%'")
+
+    def test_percent_and_placeholder_together(self):
+        self.assertEqual(db.translate("SELECT a FROM t WHERE b LIKE ? OR c='100%'"),
+                         "SELECT a FROM t WHERE b LIKE %s OR c='100%%'")
+
     def test_on_conflict_becomes_on_duplicate_key(self):
         sql = ("INSERT INTO positions(a,b,c) VALUES(?,?,?) "
                "ON CONFLICT(a,b) DO UPDATE SET c=excluded.c")

@@ -759,7 +759,9 @@ def translate(sql):
         sql = "START TRANSACTION"
     sql = _ON_CONFLICT.sub(_on_duplicate_key, sql)
     sql = _RELEASE_SAVEPOINT.sub(r"RELEASE SAVEPOINT \1", sql)
-    return sql.replace("?", "%s")
+    # pymysql applies `query % args` to every statement, so a literal % (a LIKE
+    # pattern) has to be doubled before the placeholders become %s.
+    return sql.replace("%", "%%").replace("?", "%s")
 
 
 class MySQLConnection:
