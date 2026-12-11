@@ -88,6 +88,9 @@ def purge_user(conn, storage, user_id, books=None):
             pass
     for table in _USER_TABLES:
         conn.execute("DELETE FROM %s WHERE user_id=?" % table, (user_id,))
+    # the account's name on a shared server's list is theirs too; with it gone a
+    # list that named only them is empty again, which means everyone
+    conn.execute("DELETE FROM connection_audience WHERE user_id=?", (user_id,))
     # a user's own connections (never a system one: the sale connection and any
     # admin-shared instance belong to the server, not to the account)
     conn.execute("DELETE FROM connections WHERE owner_id=? AND scope<>'system'",

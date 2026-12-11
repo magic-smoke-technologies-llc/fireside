@@ -38,20 +38,30 @@ def audience(conn, conn_id):
     A shared server is for the household by default. When the admin names
     people, only they see it; an empty list is the old behaviour and is kept
     as the meaning of "everyone", so an existing row needs no migration.
+
+    Only ids that still name an account count. A list left naming nobody but
+    accounts that are gone would otherwise hide the server from everyone, with
+    no box on the admin's page to clear.
     """
     return [r["user_id"] for r in conn.execute(
-        "SELECT user_id FROM connection_audience WHERE connection_id=? "
-        "ORDER BY user_id", (conn_id,))]
+        "SELECT a.user_id FROM connection_audience a "
+        "JOIN users u ON u.id=a.user_id WHERE a.connection_id=? "
+        "ORDER BY a.user_id", (conn_id,))]
 
 
-def set_audience(conn, conn_id, user_ids):
-    """Replace the people a shared connection is narrowed to."""
+def _write_audience(conn, conn_id, user_ids):
+    """Replace the list inside the caller's transaction; the caller commits."""
     conn.execute("DELETE FROM connection_audience WHERE connection_id=?",
                  (conn_id,))
     for u in dict.fromkeys(user_ids or []):
         if u:
             conn.execute("INSERT INTO connection_audience(connection_id,user_id)"
                          " VALUES(?,?)", (conn_id, u))
+
+
+def set_audience(conn, conn_id, user_ids):
+    """Replace the people a shared connection is narrowed to."""
+    _write_audience(conn, conn_id, user_ids)
     conn.commit()
 
 
@@ -75,8 +85,9 @@ def list_for(conn, uid, is_admin=False):
     if ids:
         marks = ",".join("?" * len(ids))
         for a in conn.execute(
-                "SELECT connection_id,user_id FROM connection_audience "
-                "WHERE connection_id IN (%s)" % marks, tuple(ids)).fetchall():
+                "SELECT a.connection_id,a.user_id FROM connection_audience a "
+                "JOIN users u ON u.id=a.user_id "
+                "WHERE a.connection_id IN (%s)" % marks, tuple(ids)).fetchall():
             narrowed.setdefault(a["connection_id"], set()).add(a["user_id"])
     out = []
     for r in rows:
@@ -114,11 +125,17 @@ def may_edit(c, uid, is_admin=False):
     return c["owner_id"] == uid
 
 
-def upsert(conn, owner_id, provider, label, data, scope=PERSONAL, conn_id=None):
+def upsert(conn, owner_id, provider, label, data, scope=PERSONAL, conn_id=None,
+           shared_with=None):
     """Create a connection, or update one in place.
 
     An update merges: a field sent empty (or absent) keeps its stored value, so
     saving a form that does not re-type a secret never blanks it.
+
+    `shared_with`, when given, replaces the audience list in the same commit as
+    the row: a server must never be shared with everyone, not even for the
+    moment between writing its scope and writing who it is for. None leaves
+    the list alone.
     """
     if conn_id:
         cur = get(conn, conn_id)
@@ -133,6 +150,8 @@ def upsert(conn, owner_id, provider, label, data, scope=PERSONAL, conn_id=None):
                      (provider or cur["provider"],
                       cur["label"] if label is None else label,
                       json.dumps(merged), scope or cur["scope"], now(), conn_id))
+        if shared_with is not None:
+            _write_audience(conn, conn_id, shared_with)
         conn.commit()
         return conn_id
     cid = uuid.uuid4().hex
@@ -141,6 +160,8 @@ def upsert(conn, owner_id, provider, label, data, scope=PERSONAL, conn_id=None):
                  " VALUES(?,?,?,?,?,?,?,?)",
                  (cid, owner_id, scope, provider, label or "", json.dumps(data or {}),
                   now(), now()))
+    if shared_with is not None:
+        _write_audience(conn, cid, shared_with)
     conn.commit()
     return cid
 
@@ -148,6 +169,7 @@ def upsert(conn, owner_id, provider, label, data, scope=PERSONAL, conn_id=None):
 def delete(conn, conn_id):
     conn.execute("DELETE FROM connections WHERE id=?", (conn_id,))
     conn.execute("DELETE FROM connection_overrides WHERE connection_id=?", (conn_id,))
+    conn.execute("DELETE FROM connection_audience WHERE connection_id=?", (conn_id,))
     conn.commit()
 
 

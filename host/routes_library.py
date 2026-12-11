@@ -9,7 +9,7 @@ import base64
 import time
 import urllib.error
 import zipfile
-from host import billing, bookmeta, connections, contracts, credentials, disambig, draft as drafts, example, grants, jobs, library, netguard, playback, quota, stats, tags as tagmod
+from host import auth, billing, bookmeta, connections, contracts, credentials, disambig, draft as drafts, example, grants, jobs, library, netguard, playback, quota, stats, tags as tagmod
 from host.egress import fetch as _fetch
 from host.appsupport import _detail, _swallowed, _truthy
 
@@ -267,17 +267,18 @@ class LibraryRoutes:
             library.set_book_series(self.conn, user, bid, sid)
         return {"id": sid, "name": name, "books": len(book_ids)}
 
-    def _example_voice(self):
+    def _example_voice(self, user):
         """The free voice the example is pre-rendered in: the sale connection
         and the voice named on it. None when no sale connection is configured,
-        in which case the example is simply a free book to add, not a free
-        listen."""
+        or when it is not one this reader may use (the render would refuse
+        them), in which case the example is simply a free book to add, not a
+        free listen."""
         spec = self.sale_connection or {}
         cid = spec.get("connection_id")
         if not cid:
             return None
         c = connections.get(self.conn, cid)
-        if not c:
+        if not connections.may_use(c, user, auth.is_admin(self.conn, user)):
             return None
         return {"connection_id": cid, "provider": c["provider"],
                 "voice": spec.get("voice") or example.DEFAULT_VOICE,
@@ -316,7 +317,7 @@ class LibraryRoutes:
         out = {"book_id": bid, "title": b.get("title", ""),
                "chapters": len(library.chapters(self.conn, bid)),
                "existing": not made,
-               "example_voice": self._example_voice()}
+               "example_voice": self._example_voice(user)}
         if body.get("render") and out["example_voice"]:
             ev = out["example_voice"]
             st, r = self._start_render(user, bid, cid=ev["connection_id"],
