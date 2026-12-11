@@ -2470,7 +2470,7 @@ function fsPageView(v) {
 // only whether a secret is set. A user may override the non-secret fields and
 // switch a shared server off for themselves, and may add their own.
 let saved = {}; try { saved = JSON.parse(localStorage.getItem(SKEY) || '{}'); } catch (_) {}
-let CONNS = [], PREFS = { default_connection_id: '', default_voice: '', reading: null };
+let CONNS = [], PEOPLE = [], PREFS = { default_connection_id: '', default_voice: '', reading: null };
 let SOURCES = [];
 function _srcInputs(sid) { const o = {}; document.querySelectorAll(`#sources [data-src="${sid}"][data-field]`).forEach(el => { if (el.value) o[el.dataset.field] = el.value; }); return o; }
 async function loadSources() {
@@ -2514,7 +2514,7 @@ function providerFields(pid) { const p = (plugins.speech || []).find(x => x.id =
 function connById(id) { return CONNS.find(c => c.id === id); }
 
 async function loadConnections() {
-  try { const d = await api('/connections'); CONNS = d.connections || []; PREFS = d; }
+  try { const d = await api('/connections'); CONNS = d.connections || []; PEOPLE = d.people || []; PREFS = d; }
   catch (_) { CONNS = []; }
   applyReadingUI();
   renderWelcome();
@@ -2563,12 +2563,20 @@ function renderConns() {
       const sv = document.createElement('button'); sv.className = 'btn'; sv.type = 'button'; sv.textContent = T('Save');
       sv.onclick = () => saveConn(c, card); row.append(sv);
       if (AUTH.admin) {
-        const sh = document.createElement('button'); sh.className = 'btn quiet'; sh.type = 'button';
-        sh.textContent = c.system ? T('Stop sharing') : T('Share');
-        sh.onclick = async () => { busy(sh.textContent + '\u2026');
-          try { await jpost('/connections', { id: c.id, scope: c.system ? 'personal' : 'system' });
-            await loadConnections(); idle(c.system ? 'No longer shared.' : 'Shared with everyone.'); } catch (e) { fail(e); } };
-        row.append(sh);
+        const n = (c.shared_with || []).length;
+        const who = n > 1 ? T('Shared with {n} people', { n: n })
+          : n === 1 ? T('Shared with 1 person') : T('Shared with everyone');
+        const ed = document.createElement('button'); ed.className = 'btn quiet'; ed.type = 'button';
+        ed.textContent = c.system ? who : T('Share');
+        ed.onclick = () => openAudience(c, card); row.append(ed);
+        if (c.system) {
+          const sh = document.createElement('button'); sh.className = 'btn quiet'; sh.type = 'button';
+          sh.textContent = T('Stop sharing');
+          sh.onclick = async () => { busy(sh.textContent + '\u2026');
+            try { await jpost('/connections', { id: c.id, scope: 'personal' });
+              await loadConnections(); idle('No longer shared.'); } catch (e) { fail(e); } };
+          row.append(sh);
+        }
       }
       const rm = document.createElement('button'); rm.className = 'btn quiet'; rm.type = 'button'; rm.textContent = T('Remove');
       rm.onclick = async () => { if (!confirm('Remove ' + (c.label || c.provider) + '?')) return;
@@ -2601,6 +2609,53 @@ async function saveOverride(c, card) {
   busy(T('Saving your changes…'));
   try { await jpost('/connections/override', { id: c.id, data: _inputs(card, c.id, true) });
     await loadConnections(); idle(T('Saved for you.')); } catch (e) { fail(e); }
+}
+
+// --- who a shared server is for -------------------------------------------
+// Sharing used to be all or nothing: every account on the server. An admin
+// who names people narrows it to them, and an empty list keeps the old
+// meaning of "everyone". Only the admin ever sees the list of accounts.
+function openAudience(c, host) {
+  const id = 'aud_' + c.id;
+  const old = document.getElementById(id);
+  if (old) { old.remove(); return; }
+  const known = c.shared_with || [];
+  const box = document.createElement('div'); box.className = 'conncard'; box.id = id;
+  const title = document.createElement('div'); title.className = 'conntitle';
+  title.textContent = T('Who can use {name}', { name: c.label || c.provider });
+  box.append(title);
+  const every = document.createElement('label'); every.className = 'useme';
+  const ecb = document.createElement('input'); ecb.type = 'checkbox';
+  ecb.checked = !known.length;
+  every.append(ecb, document.createTextNode(' ' + T('Everyone with an account')));
+  box.append(every);
+  const boxes = [];
+  PEOPLE.forEach(p => {
+    const l = document.createElement('label'); l.className = 'useme';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = p.id;
+    cb.checked = known.includes(p.id); cb.disabled = ecb.checked;
+    l.append(cb, document.createTextNode(' ' + p.name + (p.admin ? ' (' + T('admin') + ')' : '')));
+    box.append(l); boxes.push(cb);
+  });
+  ecb.onchange = () => { boxes.forEach(cb => { cb.disabled = ecb.checked; if (ecb.checked) cb.checked = false; }); };
+  const row = document.createElement('div'); row.className = 'connrow';
+  const sv = document.createElement('button'); sv.className = 'btn'; sv.type = 'button'; sv.textContent = T('Save');
+  sv.onclick = async () => {
+    const ids = ecb.checked ? [] : boxes.filter(b => b.checked).map(b => b.value);
+    if (!ecb.checked && !ids.length) {
+      fail(failure(T('Pick at least one person, or everyone.'), 400)); return;
+    }
+    busy(T('Saving…'));
+    try { await jpost('/connections', { id: c.id, scope: 'system', shared_with: ids });
+      await loadConnections();
+      idle(ids.length ? T('Shared with those people.') : T('Shared with everyone.')); }
+    catch (e) { fail(e); }
+  };
+  row.append(sv);
+  const cn = document.createElement('button'); cn.className = 'btn quiet'; cn.type = 'button'; cn.textContent = T('Cancel');
+  cn.onclick = () => box.remove(); row.append(cn);
+  box.append(row);
+  host.append(box);
 }
 
 function renderDefaultPicker() {
@@ -7796,6 +7851,7 @@ window.addEventListener('load', async () => {
 </script>
 </body>
 </html>
+
 
 
 

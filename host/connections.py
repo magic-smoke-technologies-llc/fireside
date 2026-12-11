@@ -32,23 +32,60 @@ def _loads(s):
         return {}
 
 
+def audience(conn, conn_id):
+    """The accounts a shared connection is narrowed to. Empty means everyone.
+
+    A shared server is for the household by default. When the admin names
+    people, only they see it; an empty list is the old behaviour and is kept
+    as the meaning of "everyone", so an existing row needs no migration.
+    """
+    return [r["user_id"] for r in conn.execute(
+        "SELECT user_id FROM connection_audience WHERE connection_id=? "
+        "ORDER BY user_id", (conn_id,))]
+
+
+def set_audience(conn, conn_id, user_ids):
+    """Replace the people a shared connection is narrowed to."""
+    conn.execute("DELETE FROM connection_audience WHERE connection_id=?",
+                 (conn_id,))
+    for u in dict.fromkeys(user_ids or []):
+        if u:
+            conn.execute("INSERT INTO connection_audience(connection_id,user_id)"
+                         " VALUES(?,?)", (conn_id, u))
+    conn.commit()
+
+
 def get(conn, conn_id):
     r = conn.execute("SELECT * FROM connections WHERE id=?", (conn_id,)).fetchone()
     if not r:
         return None
     return {"id": r["id"], "owner_id": r["owner_id"], "scope": r["scope"],
-            "provider": r["provider"], "label": r["label"], "data": _loads(r["data"])}
+            "provider": r["provider"], "label": r["label"], "data": _loads(r["data"]),
+            "shared_with": audience(conn, conn_id)}
 
 
-def list_for(conn, uid):
-    """Every connection a user may see: all system ones, plus their own."""
+def list_for(conn, uid, is_admin=False):
+    """Every connection a user may see: shared ones (everyone, or the people an
+    admin named), plus their own."""
     rows = conn.execute(
         "SELECT * FROM connections WHERE scope=? OR owner_id=? "
         "ORDER BY scope, provider, label, id", (SYSTEM, uid)).fetchall()
+    narrowed = {}
+    ids = [r["id"] for r in rows if r["scope"] == SYSTEM]
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for a in conn.execute(
+                "SELECT connection_id,user_id FROM connection_audience "
+                "WHERE connection_id IN (%s)" % marks, tuple(ids)).fetchall():
+            narrowed.setdefault(a["connection_id"], set()).add(a["user_id"])
     out = []
     for r in rows:
+        shared = narrowed.get(r["id"])
+        if r["scope"] == SYSTEM and shared and uid not in shared and not is_admin:
+            continue
         c = {"id": r["id"], "owner_id": r["owner_id"], "scope": r["scope"],
              "provider": r["provider"], "label": r["label"], "data": _loads(r["data"]),
+             "shared_with": sorted(shared or ()),
              "mine": r["owner_id"] == uid, "system": r["scope"] == SYSTEM}
         ov = conn.execute("SELECT enabled,data FROM connection_overrides "
                           "WHERE user_id=? AND connection_id=?", (uid, r["id"])).fetchone()
@@ -62,7 +99,10 @@ def may_use(c, uid, is_admin=False):
     if c is None:
         return False
     if c["scope"] == SYSTEM:
-        return True
+        if is_admin:
+            return True
+        named = c.get("shared_with") or []
+        return (not named) or (uid in named)
     return c["owner_id"] == uid or bool(is_admin)
 
 
@@ -218,3 +258,4 @@ def set_prefs(conn, uid, connection_id=None, voice=None, reading=None, theme=Non
         "VALUES(?,?,?,?,?,?,?)",
         (uid, cid or "", v or "", bag, rd, th, now()))
     conn.commit()
+

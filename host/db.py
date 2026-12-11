@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS connection_overrides (
     user_id VARCHAR(128), connection_id VARCHAR(128), enabled INT DEFAULT 1,
     data TEXT, updated_at VARCHAR(32),
     PRIMARY KEY (user_id, connection_id));
+-- Who a shared voice server is narrowed to. No rows = everyone signed in,
+-- which keeps the first, household-wide meaning of "shared" unchanged.
+CREATE TABLE IF NOT EXISTS connection_audience (
+    connection_id VARCHAR(128), user_id VARCHAR(128),
+    PRIMARY KEY (connection_id, user_id));
 CREATE TABLE IF NOT EXISTS user_prefs (
     user_id VARCHAR(128) PRIMARY KEY, default_connection_id VARCHAR(128),
     default_voice VARCHAR(255), pron TEXT, reading TEXT, updated_at VARCHAR(32));
@@ -883,4 +888,5 @@ class MySQLConnection:
     def close(self):
         with self._lock:
             self._raw.close()
+
 
