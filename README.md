@@ -143,8 +143,11 @@ also just copy the folder.
 ## Backends
 
 State lives in SQLite under `FIRESIDE_DATA` by default: nothing to install, one
-file to back up. Point it at MySQL or MariaDB when the data should live
-somewhere else:
+file to back up. The file runs in WAL mode, so recent writes can sit in
+`fireside.db-wal` beside it until a checkpoint: stop the server before copying,
+or copy the `-wal` file too. Keep the data folder on a local disk; WAL does not
+work over a network share. Point it at MySQL or MariaDB when the data should
+live somewhere else:
 
     FIRESIDE_DB_TYPE=mysql
     FIRESIDE_DB_CONN=user:password@host:3306/fireside
