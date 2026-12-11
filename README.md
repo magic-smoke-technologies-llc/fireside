@@ -32,7 +32,7 @@ State (the SQLite database and the audio blobs) lives in `./data`, mapped to
 ### No Docker: Python and one install step
 
 The default backend is SQLite and the default storage is the local disk, so the
-server itself needs nothing but Python 3.8+:
+server itself needs nothing but Python 3.10+:
 
     pip install -r requirements.txt
     python3 -m host.app

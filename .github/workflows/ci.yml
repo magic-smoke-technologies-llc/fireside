@@ -25,6 +25,21 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -t . -v
 
+  # the oldest Python the README promises. A separate job (not a matrix on
+  # `test`) so the existing `test` check keeps its name.
+  test-min:
+    name: test (python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install pinned dependencies
+        run: pip install -r requirements.txt
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -t . -v
+
   docker:
     name: docker
     needs: test
