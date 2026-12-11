@@ -1050,7 +1050,7 @@
   [data-theme="light"] body::before{background:radial-gradient(70% 90% at 78% -10%,rgba(164,80,31,.08),transparent 68%)}
 
   /* the bar: a solid band, a wordmark with its flame, quiet links */
-  header{height:68px;padding:0 max(26px,calc((100% - 1160px) / 2));gap:24px;
+  header{height:68px;padding:0 max(26px,calc((100% - 1040px) / 2 + 26px));gap:24px;
     background:var(--head);backdrop-filter:none}
   h1.wordmark{font:700 26px/1 var(--serif);letter-spacing:-.04em}
   h1.wordmark button{display:inline-flex;align-items:center;gap:9px;padding:6px 2px}
@@ -1068,8 +1068,6 @@
   .modal .sheet h3,.billplan{font-weight:400;letter-spacing:-.02em}
   #shelflabel{font:400 clamp(28px,3.6vw,40px)/1.1 var(--serif);letter-spacing:-.035em}
   .resume h2{font-size:clamp(26px,3.4vw,38px)}
-  .eyebrow{font:750 11px/1.3 var(--ui);text-transform:uppercase;letter-spacing:.18em;
-    color:var(--flame);margin:0 0 12px}
 
   /* controls: slabs, not pills. Gold is the one thing to press; everything
      else is a ghost that lights its edge on hover. */

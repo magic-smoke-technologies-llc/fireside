@@ -412,5 +412,34 @@ class TestThemeBeforePaint(unittest.TestCase):
             assert name == "dark" or ('[data-theme="%s"]' % name) in html, name
 
 
+class TestTheReaderPalette(unittest.TestCase):
+    """The chapter sits on its own sheet, so it gets its own colour pairs.
+
+    The redesign paints the reader on --paper with --ink copy and a --mark
+    highlight band. Those five tokens are not in TOKENS above: the main-page
+    contrast tests never touch them, so the reader's readability was hand-checked
+    once and free to drift on the next theme edit. This reads the resolved
+    cascade instead, the way a browser picks the pair up.
+    """
+
+    def test_body_copy_reads_on_the_paper_in_every_theme(self):
+        for theme in ("", "light", "hc", "cvd"):
+            tokens = _cascade(theme)
+            for fg in ("ink", "inksoft"):
+                ratio = _contrast(_resolve(tokens, fg), _resolve(tokens, "paper"))
+                assert ratio >= AA_TEXT, "%s %s on paper = %.2f" % (theme or "dark", fg, ratio)
+
+    def test_the_highlight_text_reads_on_the_mark(self):
+        # The sentence highlight puts text on --mark. In hc the sheet is black and
+        # the mark is gold, so the rule below draws that text in black rather than
+        # --ink; honour that override, and fail if it ever disappears.
+        assert '[data-theme="hc"] .story .sent.hl{color:#000}' in _page()
+        for theme in ("", "light", "hc", "cvd"):
+            tokens = _cascade(theme)
+            fg = "#000000" if theme == "hc" else _resolve(tokens, "ink")
+            ratio = _contrast(fg, _resolve(tokens, "mark"))
+            assert ratio >= AA_TEXT, "%s hl on mark = %.2f" % (theme or "dark", ratio)
+
+
 if __name__ == "__main__":
     unittest.main()
