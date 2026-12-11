@@ -99,13 +99,18 @@ class RenderRoutes:
                                  "needed": price,
                                  "available": accounting.available(self.conn, user),
                                  "detail": str(e)}
-        jid = jobs.start_job(self.conn, user, book_id, speech.id, voice, model,
-                             total=len(todo), status="queued",
-                             connection_id=cid, speed=speed, only=only)
-        if res_id:
-            # The row carries what a worker in another process needs to settle
-            # this charge: the reservation and the characters it quoted.
-            jobs.set_reservation(self.conn, jid, res_id, fresh)
+        try:
+            jid = jobs.start_job(self.conn, user, book_id, speech.id, voice, model,
+                                 total=len(todo), status="queued",
+                                 connection_id=cid, speed=speed, only=only)
+            if res_id:
+                # The row carries what a worker in another process needs to settle
+                # this charge: the reservation and the characters it quoted.
+                jobs.set_reservation(self.conn, jid, res_id, fresh)
+        except Exception:
+            # no job row that names this hold means nothing will ever settle it
+            accounting.release_unsettled(self.conn, res_id, "render did not start")
+            raise
         opts = {"model": model, "speed": speed}
 
         def _work():
@@ -127,6 +132,20 @@ class RenderRoutes:
                                           rules, voice, model, speed, res_id,
                                           fresh, cred, jid)
                 self._notice_run(c, user, book_id, jid)
+            except Exception as e:
+                # A thread has no one to raise to. Without this the job sat at
+                # "running" until the next boot and its hold was never given
+                # back. Each step is on its own, so one failing cannot skip the
+                # next; a hold this run already settled is left as it is.
+                _swallowed("render " + jid, e)
+                try:
+                    accounting.release_unsettled(c, res_id, "render failed: " + jid)
+                except Exception as e2:
+                    _swallowed("render release " + jid, e2)
+                try:
+                    jobs.mark_error(c, jid, "%s: %s" % (type(e).__name__, e))
+                except Exception as e2:
+                    _swallowed("render mark_error " + jid, e2)
             finally:
                 c.close()
 
