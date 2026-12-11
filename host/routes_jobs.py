@@ -32,11 +32,13 @@ class JobRoutes:
             return 403, {"error": "not your job"}
         if j["status"] in ("done", "error", "cancelled"):
             return 200, {"cancel": False, "job": j, "reason": j["status"]}
-        jobs.request_cancel(jid)
+        # The row first, then the signal: a worker that has not parked its token
+        # yet reads the row, and one that has gets the signal.
         self.conn.execute(
             "UPDATE jobs SET status='cancelled',error=?,updated_at=? WHERE id=?",
             ("cancelled by user", db.now(), jid))
         self.conn.commit()
+        jobs.request_cancel(jid)
         return 200, {"cancel": True, "job": jobs.job(self.conn, jid)}
 
     def estimate(self, q, body):

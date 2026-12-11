@@ -63,8 +63,19 @@ def cancel_token(job_id):
 
 
 def request_cancel(job_id):
-    """Mark a job for cancellation. The worker stops before its next chunk."""
-    cancel_token(job_id).set()
+    """Mark a job for cancellation. The worker stops before its next chunk.
+
+    Only a token a render in this process already parked is set. A job running
+    in its own process (host.renderjob) reads its flag from the row and never
+    calls release_cancel here, so creating an entry for it would leave one
+    behind for every such cancel, for the life of the process. A job that has
+    not parked its token yet is covered by the status check in _render_book,
+    which runs after it parks one.
+    """
+    with _CANCELS_LOCK:
+        ev = _CANCELS.get(job_id)
+    if ev is not None:
+        ev.set()
 
 
 def is_cancelled(job_id):
@@ -528,6 +539,11 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
     todo = [i for i in idxs if i not in already]
     if job_id is None:
         job_id = start_job(conn, user_id, book_id, speech.id, voice, model, len(idxs))
+    if should_stop is None:
+        # Park the token before the status read below: request_cancel no longer
+        # creates one, so a cancel that lands after this point finds it, and one
+        # that landed before is already in the row.
+        cancel_token(job_id)
     stop = _stop_fn(job_id, should_stop)
     if (job(conn, job_id) or {}).get("status") == "cancelled" or (stop and stop()):
         release_cancel(job_id)
