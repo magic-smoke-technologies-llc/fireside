@@ -60,6 +60,9 @@ def currency(conn, user_id):
     return (r["currency"] or "") if r else ""
 
 
+_unit_of = currency          # topup()'s `currency` argument shadows the name
+
+
 def absorbed(conn, user_id):
     """Ledger rows where a run cost more than we held and we ate the gap. The
     wallet history shows these with estimate vs final; anything else here is a
@@ -81,10 +84,35 @@ def available(conn, user_id):
     return balance(conn, user_id) - reserved_total(conn, user_id)
 
 
+class WrongUnit(ValueError):
+    """A credit in one unit for a wallet that holds the other.
+
+    Both units are live: a character wallet from before the dollar switch keeps
+    its characters (allowance.due follows the account's unit). There is no
+    exchange rate here to convert with, so the credit is refused and the caller
+    decides how to record it; see paymentapply.credit_once.
+    """
+
+    def __init__(self, user_id, held, wanted, amount):
+        self.user_id, self.held, self.wanted = user_id, held, wanted
+        self.amount = float(amount)
+        super().__init__("wallet of %s holds %s, cannot credit %s %s"
+                         % (user_id, held, _fmt(amount, wanted), wanted))
+
+
+def _fmt(amount, unit):
+    return ("%d" % round(float(amount))) if unit == "chars" else "%.2f" % float(amount)
+
+
 def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
     """Add credit. `entry_id` makes the credit idempotent: the ledger row's id is
     the primary key, so a second call with the same id raises IntegrityError
-    instead of paying twice (a retried webhook, a re-read of the same period)."""
+    instead of paying twice (a retried webhook, a re-read of the same period).
+
+    Raises WrongUnit, writing nothing, when the wallet holds a balance (or an
+    open reservation) in the other unit. This used to relabel the whole balance:
+    50,000 characters plus a $10 load became $50,010. An empty wallet takes the
+    new unit, since there is nothing left to misread."""
     # The ledger row and the balance move together or not at all. On SQLite a
     # savepoint makes that true (and, as in reserve(), undoes only this credit on
     # the shared connection). On MySQL, which runs autocommit, db.savepoint writes
@@ -97,6 +125,10 @@ def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
     with exclusive(conn):         # from SAVEPOINT to commit, no other thread's savepoint
         savepoint(conn, save)
         try:
+            held = _unit_of(conn, user_id)
+            if held and held != currency and (
+                    balance(conn, user_id) != 0 or reserved_total(conn, user_id) != 0):
+                raise WrongUnit(user_id, held, currency, amount)
             conn.execute("INSERT OR IGNORE INTO balances(user_id,currency,amount) "
                          "VALUES(?,?,0)", (user_id, currency))
             _entry(conn, user_id, "topup", float(amount), currency, None, None,
@@ -109,6 +141,19 @@ def topup(conn, user_id, amount, currency="USD", note="", entry_id=""):
         release_savepoint(conn, save)
         conn.commit()
     return balance(conn, user_id)
+
+
+def record_held(conn, user_id, entry_id, amount, unit, note):
+    """Put a payment we received but could not credit into the wallet history.
+
+    A zero-delta row: the balance does not move, but the buyer and support both
+    see the money arrived, in what unit and how much, and the row's id (the
+    payment's ledger id) stops a retry from posting it twice. Support settles
+    it by hand with adjust(). Not committed here; the caller commits.
+    """
+    _entry(conn, user_id, "held", 0.0, unit, None, None,
+           note or ("held %s %s" % (_fmt(amount, unit), unit)),
+           entry_id=entry_id)
 
 
 class BelowZero(Exception):

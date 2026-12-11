@@ -56,6 +56,13 @@ def credit_once(conn, event_id, kind, uid, reference, chars, detail, credit):
     if credit is not None:
         try:
             credit("pay:" + event_id.strip())
+        except accounting.WrongUnit as e:
+            # The money is real but the wallet holds the other unit, and there
+            # is no rate here to convert with. Keep the claim (a retry must not
+            # try again and again) and record the payment where the buyer and
+            # support will see it; the caller answers with what happened.
+            hold_payment(conn, event_id.strip(), uid, reference, e)
+            raise
         except Exception as e:
             if db.is_duplicate(e):
                 # The ledger holds this payment but our claim was new: an
@@ -75,6 +82,45 @@ def credit_once(conn, event_id, kind, uid, reference, chars, detail, credit):
                 pass        # keep the original failure, not this one
             raise
     return True
+
+
+HELD_DETAIL = "held for support: the wallet holds a different unit"
+
+
+def hold_payment(conn, event_id, uid, reference, err):
+    """Record a payment that could not be credited because of its unit.
+
+    Three traces, so it cannot go quiet: a zero-delta "held" row in the
+    wallet history (id pay:<event>, so a retry cannot post it twice), the
+    claim's detail, and a notice to the buyer. Plus an ALERT line for whoever
+    reads the server log. Nothing is converted: a rate guessed here would
+    either short the buyer or hand out credit nobody paid for.
+    """
+    amt = accounting._fmt(err.amount, err.wanted)
+    note = ("payment %s of %s %s received but not credited: this wallet holds "
+            "%s; held for support to convert" % (reference, amt, err.wanted,
+                                                  err.held))
+    try:
+        accounting.record_held(conn, uid, "pay:" + event_id, err.amount,
+                               err.wanted, note)
+        conn.execute("UPDATE payment_events SET detail=? WHERE id=?",
+                     (HELD_DETAIL, event_id))
+        conn.commit()
+    except Exception as e:
+        if not db.is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    from host import notices        # local: notices is not a payment module
+    notices.notify(conn, uid, "wallet",
+                   "We received your payment of %s %s but could not add it: "
+                   "your wallet is held in %s. Support has it and will sort "
+                   "it out." % (amt, err.wanted, err.held),
+                   key="held:" + event_id)
+    print("fireside: ALERT payment %s for %s held, not credited: %s"
+          % (event_id, uid, err), file=sys.stderr)
 
 
 def apply_subscription(conn, uid, sub, ref, provider_id):
@@ -195,10 +241,14 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     if not uid:
         return {"credited": False, "detail": "transaction names no account"}
     usd = cents / 100.0
-    if not credit_once(conn, 
+    try:
+        fresh = credit_once(conn,
             tid, "wallet", uid, tid, cents, "paddle transaction",
             lambda eid: accounting.topup(
                 conn, uid, usd, currency="USD", entry_id=eid,
-                note="wallet +$%.2f (%s)" % (usd, tid))):
+                note="wallet +$%.2f (%s)" % (usd, tid)))
+    except accounting.WrongUnit:
+        return {"credited": False, "detail": HELD_DETAIL, "user": uid}
+    if not fresh:
         return {"credited": False, "detail": "already credited", "user": uid}
     return {"credited": True, "user": uid, "usd": usd}
