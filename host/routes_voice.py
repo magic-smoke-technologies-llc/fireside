@@ -172,21 +172,43 @@ class VoiceRoutes:
                            "sensitive": sensitive, "set": val not in (None, ""),
                            "shown": f.get("shown", True) is not False,
                            "value": "" if sensitive else (val or "")})
-        return {"id": c["id"], "scope": c["scope"], "provider": c["provider"],
-                "label": c["label"], "mine": c["mine"], "system": c["system"],
-                "enabled": c["enabled"],
-                "editable": connections.may_edit(c, uid, is_admin), "fields": fields}
+        out = {"id": c["id"], "scope": c["scope"], "provider": c["provider"],
+               "label": c["label"], "mine": c["mine"], "system": c["system"],
+               "enabled": c["enabled"],
+               "editable": connections.may_edit(c, uid, is_admin), "fields": fields}
+        # Who a shared server is narrowed to. Only the admin decides it, so the
+        # list of other accounts never rides out to an ordinary reader.
+        if is_admin and c["system"]:
+            out["shared_with"] = c.get("shared_with") or []
+        return out
 
     def connections_list(self, q, body):
         uid = self._uid(q, body)
         is_admin = auth.is_admin(self.conn, uid)
         out = [self._conn_view(c, uid, is_admin)
-               for c in connections.list_for(self.conn, uid)]
+               for c in connections.list_for(self.conn, uid, is_admin)]
         prefs = connections.get_prefs(self.conn, uid)
-        return 200, {"connections": out, "admin": is_admin,
-                     "default_connection_id": prefs["default_connection_id"],
-                     "default_voice": prefs["default_voice"],
-                     "reading": prefs["reading"]}
+        resp = {"connections": out, "admin": is_admin,
+                "default_connection_id": prefs["default_connection_id"],
+                "default_voice": prefs["default_voice"],
+                "reading": prefs["reading"]}
+        if is_admin:
+            resp["people"] = self._people()
+        return 200, resp
+
+    def _people(self):
+        """The accounts an admin can name when sharing a server."""
+        named = {}
+        for r in self.conn.execute("SELECT username,user_id FROM local_accounts"):
+            named.setdefault(r["user_id"], r["username"])
+        admins = {r["user_id"] for r in
+                  self.conn.execute("SELECT user_id FROM admins")}
+        out = []
+        for r in self.conn.execute("SELECT id,name FROM users ORDER BY name"):
+            out.append({"id": r["id"],
+                        "name": named.get(r["id"]) or r["name"] or r["id"],
+                        "admin": r["id"] in admins})
+        return out
 
     def _writable_fields(self, provider, uid, is_admin):
         """The field-name -> kind map for a provider (who may write what is
@@ -215,8 +237,27 @@ class VoiceRoutes:
         defs = self._writable_fields(provider, uid, is_admin)
         data = {k: v for k, v in (body.get("data") or {}).items()
                 if k in defs and (is_admin or not self._sensitive(k, defs[k]))}
+        if "shared_with" in body and not is_admin:
+            return 403, {"error": "only an admin chooses who a server is shared with"}
         cid = connections.upsert(self.conn, uid, provider, body.get("label"),
                                  data, scope=scope, conn_id=cid)
+        if is_admin:
+            cur = connections.get(self.conn, cid)
+            if cur and cur["scope"] == connections.SYSTEM:
+                if "shared_with" in body:
+                    wanted = body.get("shared_with") or []
+                    if not isinstance(wanted, list):
+                        return 400, {"error": "shared_with must be a list"}
+                    known = {r["id"] for r in
+                             self.conn.execute("SELECT id FROM users")}
+                    unknown = [u for u in wanted if u not in known]
+                    if unknown:
+                        return 400, {"error": "unknown account",
+                                     "detail": ",".join(str(u) for u in unknown)}
+                    connections.set_audience(self.conn, cid, wanted)
+            else:
+                # unshared: nobody is left holding the old list
+                connections.set_audience(self.conn, cid, [])
         return 200, {"ok": True, "id": cid}
 
     def connection_delete(self, q, body):
@@ -347,3 +388,4 @@ class VoiceRoutes:
         the truly new audio instead of assuming a whole chapter re-renders."""
         p = self.host.speech.get(provider)
         return getattr(p.obj, "split", None) if p else None
+
