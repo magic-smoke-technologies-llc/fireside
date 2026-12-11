@@ -359,6 +359,9 @@ def signature_header(headers, provider_id="stripe"):
 
 # reachable without a session even when auth is required: the page, its health,
 # the sign-in surface, and the browser's cache of who it is.
+# returned by _doors when the path is not one of the unauthenticated doors
+_NO_DOOR = object()
+
 PUBLIC_ROUTES = {"/", "/index.html", "/i18n.js", "/favicon.ico", "/health", "/auth/providers",
                  "/auth/policy", "/auth/forgot", "/auth/reset", "/me", "/plans",
                  "/privacy", "/terms", "/refunds", "/delete-account", "/pricing",
@@ -683,11 +686,13 @@ def make_handler(app):
                 json.dumps(hand) + ")}catch(e){}},120)</script>")
             return self._json(200, {"_html": page})
 
-        def _dispatch(self, routes):
-            from urllib.parse import urlparse, parse_qs
-            u = urlparse(self.path)
-            path = u.path.rstrip("/") or "/"
-            parts = path.strip("/").split("/")
+        def _doors(self, path, parts, u):
+            """The unauthenticated doors and the payment webhook.
+
+            Returns _NO_DOOR when the path is not one of them. Any other return,
+            including the None a sent response leaves, means it was handled.
+            """
+            from urllib.parse import parse_qs
             # before the /auth/<provider>/<action> branch: "app" is not a provider
             if self.command == "GET" and path in ("/auth/app/session",
                                                   "/auth/app/done"):
@@ -805,6 +810,24 @@ def make_handler(app):
                 sig = signature_header(self.headers, pid)
                 status, body = app.payment_webhook(payload, sig, pid)
                 return self._json(status, body)
+            return _NO_DOOR
+
+        def _dispatch(self, routes):
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(self.path)
+            path = u.path.rstrip("/") or "/"
+            parts = path.strip("/").split("/")
+            # The doors run before routing, so no handler's try covers them. An
+            # unguarded raise (anything but the AuthError they expect) closes the
+            # connection with no status and no traceback, the same silent failure
+            # the session lookup below guards against. Answer 500 with a ref.
+            try:
+                handled = self._doors(path, parts, u)
+            except Exception:
+                return self._json(500, {"error": "internal error",
+                                        "ref": self._log_fault()})
+            if handled is not _NO_DOOR:
+                return handled
             name = routes.get(path)
             if name is None:
                 return self.send_error(404)
