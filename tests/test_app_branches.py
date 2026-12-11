@@ -687,7 +687,12 @@ class TestConnectionsGrantsJobs(Base):
                           "status,total,current,error,created_at,updated_at) "
                           "VALUES('j3','u2','b','render','sale','v','','queued',1,0,'','t','t')")
         self.conn.commit()
-        self.assertEqual(self.app.cancel_job({}, {"user": "u1", "job": "j3"})[0], 403)
+        # Someone else's job reads as no job at all (404, was 403): every book
+        # and job route now goes through one ownership guard, and a 403 told a
+        # caller that the id it guessed belongs to somebody. Still refused.
+        self.assertEqual(self.app.cancel_job({}, {"user": "u1", "job": "j3"})[0], 404)
+        self.assertEqual(self.app.conn.execute(
+            "SELECT status FROM jobs WHERE id='j3'").fetchone()["status"], "queued")
         s, out = self.app.cancel_job({}, {"user": "u2", "job": "j3"})
         self.assertEqual(s, 200, out)
         self.assertTrue(out["cancel"])
