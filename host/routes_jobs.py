@@ -5,7 +5,7 @@ moved here verbatim so no one file holds the whole server. They use the App's
 own state (self.conn, self.host, ...) and each other through self.
 """
 
-from host import auth, db, jobs, library, pron, reading
+from host import auth, db, dividers, jobs, library, pron, reading
 
 
 class JobRoutes:
@@ -92,7 +92,11 @@ class JobRoutes:
         # recorded. A client that does not know this field renders `text`.
         uid = self._uid(q, body)
         rules = pron.load(self.conn, uid) if uid else []
-        blocks = reading.sentences(t, weigh=lambda s: len(pron.spoken(s, rules)))
+        # A scene break is blanked before the engine hears it, so it weighs
+        # nothing here either; `locate` then skips it instead of holding
+        # the highlight on a line nobody will ever hear.
+        blocks = reading.sentences(
+            t, weigh=lambda s: len(dividers.speakable(pron.spoken(s, rules))))
         return 200, {"text": t, "title": rows[0]["title"] if rows else "",
                      "sentences": blocks}
 

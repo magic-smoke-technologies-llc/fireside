@@ -31,6 +31,7 @@ import json
 import re
 
 from host.authors import author_key
+from host import dividers
 import uuid
 
 from host.db import now
@@ -687,6 +688,23 @@ def token_for(text, rules):
     return "p" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:6]
 
 
+# A scene break is blanked before the engine sees it (host/dividers.py), so
+# the audio of a chapter that holds one is different from the audio of the
+# same text without it. The tag says so, which re-voices exactly those
+# chapters once; the rule part still moves the key the way it always did.
+RULE_TAG = "|d1"
+
+
+def cache_tag(text, rules):
+    """The tag a rendition is stored under and compared against.
+
+    `token_for` is the rules; this adds whether the chapter carries a
+    scene-break rule. A chapter without one keeps its old tag exactly, so
+    the change costs no re-render anywhere else.
+    """
+    return token_for(text, rules) + (RULE_TAG if dividers.has_rule(text) else "")
+
+
 def impact(conn, storage, user_id, book_id=None, split_for=None):
     """Chapters already voiced that the current rules make out of date.
 
@@ -735,7 +753,7 @@ def impact(conn, storage, user_id, book_id=None, split_for=None):
                 text = storage.get(c["text_ref"]).decode("utf-8")
             except Exception:
                 text = ""
-            tag = token_for(text, rules)
+            tag = cache_tag(text, rules)
             if not rs and has_default:
                 # legacy row with audio but no rendition entry; treat the
                 # chapter's own columns as the one voiced copy.
