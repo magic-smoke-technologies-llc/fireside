@@ -22,7 +22,7 @@ import json
 import os
 import sys
 
-from host import accounting, connections, credentials, db, jobs, notices, pron
+from host import accounting, auth, connections, credentials, db, jobs, notices, pron
 from host.host import Host
 from host.db import now
 
@@ -35,8 +35,15 @@ def _rules(conn, user, book_id):
 
 def _cred(conn, user, provider, cid):
     """The speech credential for this run: its own connection when the row names
-    one, else whatever the account stored for the provider."""
+    one, else whatever the account stored for the provider.
+
+    The request checked that this account may use the connection, but a run can
+    sit queued, or resume, long after: the admin may have taken the reader off
+    a shared server's list since. Ask again here, where the server is reached."""
     if cid:
+        c = connections.get(conn, cid)
+        if not connections.may_use(c, user, auth.is_admin(conn, user)):
+            raise RuntimeError("connection %s is not this account's to use" % cid)
         cred = connections.resolve(conn, user, cid)
         if cred is None:
             raise RuntimeError("connection %s is switched off or gone" % cid)
