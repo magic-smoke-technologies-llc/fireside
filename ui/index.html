@@ -6073,8 +6073,27 @@ async function openBook(id, jumpPlay) {
     if (jumpPlay) show('play');
     syncRoute('replace');   // the URL now names the book that actually opened
     idle('Opened ' + book.title + '.');
-  } catch (e) { fail(e); }
+  } catch (e) {
+    /* /progress answers 404 for a book that is not on this shelf: deleted, or
+       never the reader's. A stale deep link or a notice about a book that got
+       removed is not a page failure, so it does not raise the bell or the error
+       ribbon; the reader lands back on the shelf with one quiet line. */
+    if (e && e.status === 404) bookNotOnShelf(id); else fail(e);
+  }
   finally { bootDone(); }
+}
+
+function bookNotOnShelf(id) {
+  $('#err').textContent = '';
+  if (book && book.id === id) book = null;
+  if (!book) {
+    show('lib');
+    /* applyRoute is mid-flight and its finally writes ROUTE_LAST; land the
+       address on the shelf too, so Back does not return to the dead link. */
+    try { history.replaceState({ route: '#/library' }, '', '#/library'); } catch (_) {}
+    ROUTE_LAST = '#/library';
+  }
+  idle(T('That book is no longer on your shelf.'));
 }
 
 // Load a book into the player: bind it and resume its saved spot. This is the
