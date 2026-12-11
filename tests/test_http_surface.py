@@ -303,6 +303,45 @@ class TestDispatch(Base):
 
 
 class TestAuthDoors(Base):
+    def test_an_unexpected_error_at_a_door_is_a_500_with_a_ref(self):
+        """The doors run before routing, outside any handler's try. A raise that
+        is not an AuthError (a database that went away, a bug) used to close the
+        connection with no status, which a client reads as a network fault and an
+        operator never sees. It has to answer 500 with a ref and log the trace."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        cases = [
+            ("POST", "/auth/local/register", {"username": "a", "password": "longenough"},
+             auth, "local_register"),
+            ("POST", "/auth/local/login", {"username": "a", "password": "longenough"},
+             auth, "local_login"),
+            ("POST", "/auth/reset", {"token": "t", "password": "longenough"},
+             auth, "reset_password"),
+            ("POST", "/auth/claim/confirm", {"claim": "c", "password": "x"},
+             auth, "complete_claim"),
+            ("POST", "/auth/forgot", {"email": "a@example.com"},
+             auth, "request_password_reset"),
+            ("GET", "/auth/claim?token=t", None, auth, "take_claim"),
+            ("POST", "/auth/logout", {}, auth, "delete_session"),
+            ("POST", "/webhook/stripe", {}, self.app, "payment_webhook"),
+        ]
+        for method, path, obj, target, attr in cases:
+            with self.subTest(path=path):
+                noise = io.StringIO()
+                with mock.patch.object(target, attr, side_effect=RuntimeError("kaboom")):
+                    with contextlib.redirect_stderr(noise):
+                        if method == "GET":
+                            code, r = self.status(self.get, path, False)
+                        else:
+                            code, r = self.status(self.post_no_follow, path, obj)
+                self.assertEqual(code, 500)
+                body = json.loads(r.read())
+                self.assertNotIn("kaboom", json.dumps(body))
+                self.assertIn(body["ref"], noise.getvalue())
+                self.assertIn("kaboom", noise.getvalue())
+
     def test_start_redirects_and_sets_a_state_cookie(self):
         code, r = self.status(self.get, "/auth/fake/start", False)
         self.assertEqual(code, 302)
