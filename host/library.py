@@ -519,11 +519,49 @@ def move_in_series(conn, user_id, series_id, book_id, step):
 # A cover is one more blob behind a ref, named on the book row. The bytes are
 # the book's own (pulled from the epub) or fetched by ISBN; the host never
 # invents one. `cover_ref` doubles as the cache-busting version in the UI.
+#
+# What a cover IS comes from its own bytes, never from what it was called. The
+# name arrives from an uploader's "mime", a remote Content-Type or an epub
+# manifest, and all three are whoever-sent-it's to choose: a cover stored as
+# text/html (or as image/svg+xml, which is an image that runs script) and served
+# back under that name is a page on this origin, and a link to it runs the
+# uploader's script as whoever opens it. So only the raster formats a browser
+# will not execute are kept, each is served as what its bytes say, and a cover
+# stored before this rule that is not one of them is not served at all.
 
-def set_cover(conn, storage, book_id, data, mime="image/jpeg"):
+COVER_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+
+
+class NotAnImage(ValueError):
+    """Cover bytes that are not a JPEG, PNG, GIF or WebP."""
+
+
+def image_type(data):
+    """The cover type `data` really is, from its magic bytes, or None."""
+    head = bytes(data[:12]) if data else b""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def set_cover(conn, storage, book_id, data, mime=None):
+    """Store `data` as the book's cover. `mime` is ignored: the bytes decide.
+
+    Raises NotAnImage, before anything is written, for bytes that are not one
+    of COVER_TYPES.
+    """
+    kind = image_type(data)
+    if kind is None:
+        raise NotAnImage("a cover must be a JPEG, PNG, GIF or WebP image")
     ref = storage.put(bytes(data))
     conn.execute("UPDATE books SET cover_ref=?,cover_mime=? WHERE id=?",
-                 (ref, mime or "image/jpeg", book_id))
+                 (ref, kind, book_id))
     conn.commit()
     return ref
 
@@ -534,12 +572,21 @@ def clear_cover(conn, book_id):
 
 
 def cover(conn, storage, book_id):
-    """(bytes, mime) for the book's cover, or None."""
-    r = conn.execute("SELECT cover_ref,cover_mime FROM books WHERE id=?",
+    """(bytes, mime) for the book's cover, or None.
+
+    The type is read from the bytes again here, not from the row, so a cover
+    stored before covers were checked is served as what it is, and one that is
+    no image at all is not served.
+    """
+    r = conn.execute("SELECT cover_ref FROM books WHERE id=?",
                      (book_id,)).fetchone()
     if not r or not r["cover_ref"]:
         return None
-    return storage.get(r["cover_ref"]), (r["cover_mime"] or "image/jpeg")
+    data = storage.get(r["cover_ref"])
+    kind = image_type(data)
+    if kind is None:
+        return None
+    return data, kind
 
 
 def chapters(conn, book_id):

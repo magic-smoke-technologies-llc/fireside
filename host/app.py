@@ -412,6 +412,13 @@ def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "fireside-host/2"
 
+        def end_headers(self):
+            # Every response, whatever wrote it (json, a page, raw bytes, a
+            # redirect, an error): the browser takes the Content-Type it was
+            # given and does not sniff its way from bytes to a runnable page.
+            self.send_header("X-Content-Type-Options", "nosniff")
+            super().end_headers()
+
         # ---- cookies + redirects ---------------------------------------------
         def _cookie(self, name):
             raw = self.headers.get("Cookie", "")
