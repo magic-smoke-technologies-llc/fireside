@@ -149,8 +149,19 @@ class TestThemeOnTheDoor(BrowserTest):
             "e => { const r = e.getBoundingClientRect();"
             " return {right: r.right, top: r.top}; }")
         avatar = self.page.eval_on_selector(
-            "#avatar", "e => { const r = e.getBoundingClientRect(); return {x: r.x}; }")
-        self.assertGreater(bar["right"], vw - 200)
+            "#avatar", "e => { const r = e.getBoundingClientRect(); return {x: r.x, right: r.right}; }")
+        # The corner is the header's own right edge, not the window's. The bar's
+        # content is inset to share an edge with the shelf, so a window-edge
+        # bound would pin the cluster to a padding it no longer uses. The
+        # avatar is the last control; the gear has to sit inside it, and the
+        # cluster has to end at the content edge.
+        edge = self.page.evaluate(
+            "() => { const h = document.querySelector('header');"
+            " const r = h.getBoundingClientRect();"
+            " return r.right - parseFloat(getComputedStyle(h).paddingRight); }")
+        self.assertGreater(bar["right"], edge - 200)
+        self.assertGreaterEqual(avatar["right"], edge - 1,
+                                "the avatar is the rightmost control, on the content edge")
         self.assertLessEqual(bar["right"], avatar["x"] + 1,
                              "the gear sits to the left of the avatar, in the same corner")
         self.assertLess(bar["top"], 60)

@@ -997,6 +997,166 @@
     #transport .vol{margin-left:auto}
     #transport .vol input{width:56px}
   }
+
+  /* ===== direction B · fireside v2 ==========================================
+     The redesign prototype (fireside-redesign-v2), laid over direction A the
+     way A was laid over the base: tokens first, then the components that read
+     them. What changes is the room, not the furniture. A warmer charcoal, a
+     brighter lamp-gold for the one thing to press, Georgia set large and
+     un-bolded for anything that is a title, controls that are squared-off
+     slabs instead of pills, and the chapter itself on a sheet of paper, the
+     way the prototype's reader shows it. Nothing here moves a control or
+     changes what it does. */
+  :root{
+    --bg:#171512; --surface:#211d18; --raise:#272119; --line:#493b2e;
+    --text:#f7ead7; --soft:#c6b6a0; --faint:#ab9c87;
+    --flame:#ffbe7c; --on-flame:#25170f; --ember:#f0965a;
+    --head:#191612; --field:#181512; --fieldline:#6a5543; --hover:#342820;
+    --paper:#f2e3cb; --ink:#412519; --inksoft:#5a3d2d; --mark:#e9bf92; --markedge:#a7522e;
+    --serif:Georgia,"Times New Roman",serif;
+    --radius:7px; --card:12px;
+  }
+  [data-theme="light"], :root[data-theme="light"]{
+    --ember:#a4501f; --head:#f6f1e7; --field:#fffcf5; --fieldline:#bfae94; --hover:#efe4d1;
+    --paper:#fffaf0; --ink:#2b1a10; --inksoft:#4f3a2a; --mark:#f0d3ac; --markedge:#a7522e;
+  }
+  [data-theme="cvd"], :root[data-theme="cvd"]{
+    --ember:#e69f00; --head:#0e1116; --field:#0e1116; --fieldline:#4a5563; --hover:#273140;
+    --paper:#eef1f5; --ink:#141b26; --inksoft:#2f3a4a; --mark:#bfe0f5; --markedge:#0072b2;
+  }
+  [data-theme="hc"], :root[data-theme="hc"]{
+    --ember:#ffd400; --head:#000000; --field:#000000; --fieldline:#ffffff; --hover:#1a1a1a;
+    --paper:#000000; --ink:#ffffff; --inksoft:#ffffff; --mark:#ffd400; --markedge:#ffd400;
+  }
+  @media (prefers-color-scheme:light){
+    :root:not([data-theme]){
+      --ember:#a4501f; --head:#f6f1e7; --field:#fffcf5; --fieldline:#bfae94; --hover:#efe4d1;
+      --paper:#fffaf0; --ink:#2b1a10; --inksoft:#4f3a2a; --mark:#f0d3ac; --markedge:#a7522e;
+    }
+  }
+  @media (prefers-contrast:more){
+    :root:not([data-theme]){
+      --ember:#ffd400; --head:#000000; --field:#000000; --fieldline:#ffffff; --hover:#1a1a1a;
+      --paper:#000000; --ink:#ffffff; --inksoft:#ffffff; --mark:#ffd400; --markedge:#ffd400;
+    }
+  }
+  /* the hc paper is the page, so it needs an edge to read as a sheet */
+  [data-theme="hc"] .story{border:2px solid var(--line)}
+  [data-theme="hc"] .story .sent.hl{color:#000}
+
+  /* the room: the lamp sits to the right of the page, as on the prototype's hero */
+  body{font:15px/1.55 var(--ui)}
+  body::before{background:radial-gradient(70% 90% at 78% -10%,rgba(53,35,25,.9),rgba(53,35,25,.25) 45%,transparent 72%)}
+  [data-theme="light"] body::before{background:radial-gradient(70% 90% at 78% -10%,rgba(164,80,31,.08),transparent 68%)}
+
+  /* the bar: a solid band, a wordmark with its flame, quiet links */
+  header{height:68px;padding:0 max(26px,calc((100% - 1040px) / 2 + 26px));gap:24px;
+    background:var(--head);backdrop-filter:none}
+  h1.wordmark{font:700 26px/1 var(--serif);letter-spacing:-.04em}
+  h1.wordmark button{display:inline-flex;align-items:center;gap:9px;padding:6px 2px}
+  h1.wordmark button:hover{color:var(--text)}
+  h1.wordmark button:hover .flame{color:var(--flame)}
+  .flame{width:22px;height:26px;color:var(--ember);flex:none;transition:color .15s ease}
+  nav.tabs{gap:6px}
+  nav.tabs button{border-radius:0;padding:8px 4px;margin:0 8px;font-size:14.5px;color:var(--soft);
+    border-bottom:2px solid transparent}
+  nav.tabs button:hover{color:var(--text)}
+  nav.tabs button.on{background:none;color:var(--text);border-bottom-color:var(--flame)}
+
+  /* titles: Georgia, normal weight, drawn in tight */
+  h2{font:400 clamp(30px,4vw,44px)/1.08 var(--serif);letter-spacing:-.035em}
+  .modal .sheet h3,.billplan{font-weight:400;letter-spacing:-.02em}
+  #shelflabel{font:400 clamp(28px,3.6vw,40px)/1.1 var(--serif);letter-spacing:-.035em}
+  .resume h2{font-size:clamp(26px,3.4vw,38px)}
+
+  /* controls: slabs, not pills. Gold is the one thing to press; everything
+     else is a ghost that lights its edge on hover. */
+  .btn{border-radius:var(--radius);padding:11px 18px;font-weight:650;line-height:1.25;
+    border:1px solid var(--flame)}
+  .btn:hover:not(:disabled){filter:brightness(1.08)}
+  .btn.quiet{background:var(--raise);color:var(--text);border:1px solid var(--line);font-weight:600}
+  .btn.quiet:hover:not(:disabled){filter:none;border-color:var(--flame);background:var(--hover)}
+  .lock .btn,.lockwel .welcta{border-radius:var(--radius)}
+  .lock .btn.ghost,.lockwel .welghost{border-radius:var(--radius)}
+  .lockwel .welghost:hover{color:var(--text);background:var(--hover)}
+  .chip,.cycgrp,.cycgrp button,.badge,.acctself,.nowbadge,.prcard .savebadge,
+  .chap .cbadge,.chapcard .cbadge,.bktags span,.walletlist .wk{border-radius:5px}
+  .settabs button{border-radius:var(--radius)}
+  #ribbon .rbtn,.qrow button,#transport .tq,#transport .tnav,#transport .tmin{border-radius:6px}
+
+  /* fields: a darker well with a warm edge */
+  input,select,textarea{background:var(--field);border:1px solid var(--fieldline);border-radius:5px;min-height:42px}
+  input[type=checkbox],input[type=radio],input[type=range]{min-height:0}
+  .libtools input[type=search],.libtools select,.lock .in{background:var(--field);
+    border-color:var(--fieldline);border-radius:5px}
+  input::placeholder{color:var(--faint)}
+  label{font-weight:650;letter-spacing:.08em}
+
+  /* cards: one shape for every panel on the page */
+  .addpanel,.welcome,.plansec,.prcard,.conncard,.acct,.walletpromise,.lock .card,
+  .admscroll,.chaplist,.status,.convrow{border-radius:var(--card)}
+  .addpanel,.welcome,.plansec,.prcard,.conncard,.acct,.lock .card{background:var(--surface);border-color:var(--line)}
+  .prcard .rung{font-size:26px;letter-spacing:-.03em}
+  .prcard .amount{font-size:34px;color:var(--flame)}
+  .walletbal{letter-spacing:-.03em}
+  .note{border-left:3px solid var(--ember);background:var(--hover);padding:10px 14px;color:var(--text)}
+  .note.bad{border-color:var(--warn)}
+
+  /* the door: the prototype's hero */
+  .lockwel .welh{font:400 clamp(42px,6vw,72px)/1.04 var(--serif);letter-spacing:-.06em;margin:16px 0 16px}
+  .lockwel .welp{font-size:clamp(16px,1.8vw,18px)}
+  .lock .mark{font:700 24px/1 var(--serif);letter-spacing:-.04em;color:var(--text)}
+  .lock h1{font-weight:400;letter-spacing:-.03em}
+  .welsteps li::before{border-radius:2px;border-color:var(--flame);background:var(--flame)}
+
+  /* the shelf: the plank is the prototype's rule, the hover is the lamp */
+  #shelf .bk{border-radius:6px}
+  #shelf .bk:hover{background:var(--surface)}
+  .cover{background:linear-gradient(170deg,#201d28,#60432e);color:#f6dec1}
+  .resume .cover{box-shadow:0 12px 20px #0b07078c;border-radius:4px 8px 8px 4px}
+  .bkbar,.billbar,.prog,.bar{background:#574333}
+  [data-theme="light"] .bkbar,[data-theme="light"] .billbar,[data-theme="light"] .prog,[data-theme="light"] .bar{background:var(--raise)}
+  [data-theme="hc"] .bkbar,[data-theme="hc"] .billbar,[data-theme="hc"] .prog,[data-theme="hc"] .bar,
+  [data-theme="cvd"] .bkbar,[data-theme="cvd"] .billbar,[data-theme="cvd"] .prog,[data-theme="cvd"] .bar{background:var(--raise)}
+
+  /* the reader: the chapter on paper, the controls on a card beside it */
+  .np{gap:18px;grid-template-columns:minmax(0,1.65fr) minmax(240px,.75fr)}
+  .story{background:var(--paper);color:var(--ink);border-radius:11px 11px 3px 3px;
+    padding:clamp(22px,4vw,44px);
+    background-image:repeating-linear-gradient(0deg,transparent,transparent 5px,#b5895118 6px,#b5895118 7px);
+    box-shadow:0 24px 60px #0b080560}
+  [data-theme="hc"] .story,[data-theme="cvd"] .story{background-image:none}
+  [data-theme="light"] .story{box-shadow:0 10px 30px #6b4a2a1f;border:1px solid var(--line)}
+  .story h2{color:var(--ink);font-style:italic}
+  .story .small,.story .sub{color:var(--inksoft)}
+  .story a{color:var(--ink)}
+  .story p{color:var(--inksoft);font:clamp(17px,1.9vw,20px)/1.6 var(--serif)}
+  .story .lead{color:var(--ink)}
+  .story p.small{font:13.5px/1.5 var(--ui);color:var(--inksoft)}
+  .story .sent.hl{background:var(--mark);color:var(--ink);
+    box-shadow:inset 0 -2px 0 var(--markedge),0 0 0 3px var(--mark)}
+  .np aside{background:var(--surface);border:1px solid var(--line);border-radius:var(--card);
+    padding:18px 18px 20px}
+  .ctl .play{border-radius:var(--radius);width:auto;min-width:64px;height:48px;padding:0 18px}
+  #transport .tplay{border-radius:var(--radius)}
+  #transport{border-radius:var(--card);background:color-mix(in srgb,var(--surface) 94%,transparent)}
+  #transport .tnow{font-style:italic}
+
+  /* sheets and menus share the card edge */
+  .menu,.thememenu,#queuedrawer,.toast{border-radius:10px}
+
+  @media(max-width:760px){
+    header{height:60px;padding:0 14px}
+    h1.wordmark{font-size:22px;letter-spacing:-.04em}
+    .flame{width:18px;height:22px}
+    nav.tabs button{margin:0 5px;font-size:13.5px}
+    .np{grid-template-columns:minmax(0,1fr)}
+    .story{padding:22px 18px}
+  }
+  @media(max-width:600px){
+    header{height:auto;padding:8px 14px 0}
+    nav.tabs button{margin:0 10px 0 0;padding:6px 2px}
+  }
 </style>
 <script>
 /* Theme, before first paint. A theme applied after the page renders is a flash of
@@ -1122,7 +1282,7 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
 </div>
 <header>
   <div class="brand">
-    <h1 class="wordmark"><button type="button" id="brandhome" data-t="fireside">fireside</button></h1>
+    <h1 class="wordmark"><button type="button" id="brandhome"><svg class="flame" viewBox="0 0 26 32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M13 1c3 8 11 11 11 19a11 11 0 0 1-22 0c0-5 3-8 6-11-1 5 1 7 2 8 2-4 4-10 3-16Zm0 17c-1 4-5 5-5 9a5 5 0 0 0 10 0c0-3-3-6-5-9Z"/></svg><span data-t="fireside">fireside</span></button></h1>
     <span id="ver">v__HOST_VERSION__</span>
   </div>
   <nav class="tabs" id="tabs" aria-label="Sections" data-t-aria="Sections">
