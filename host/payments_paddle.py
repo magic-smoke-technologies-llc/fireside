@@ -337,33 +337,121 @@ def _subscription(data):
     }
 
 
+def _cents(v):
+    """Paddle sends amounts as strings of the lowest unit; anything else is 0."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _lines(data):
+    """Every item the transaction charged for, with what was paid for it.
+
+    details.line_items carries Paddle's own per-line arithmetic (quantity,
+    subtotal, discount); items is the fallback, with quantity only. The first
+    item alone used to decide the credit, so a quantity of three loaded one
+    and a second item loaded nothing.
+    """
+    out = []
+    detail = (data.get("details") or {}).get("line_items")
+    if isinstance(detail, list) and detail:
+        for li in detail:
+            if not isinstance(li, dict):
+                continue
+            price = li.get("price") if isinstance(li.get("price"), dict) else {}
+            t = li.get("totals") or {}
+            out.append({"price_id": li.get("price_id") or price.get("id") or "",
+                        "quantity": max(0, _cents(li.get("quantity") or 1)),
+                        "subtotal": _cents(t.get("subtotal")),
+                        "discount": _cents(t.get("discount")),
+                        "has_totals": bool(t)})
+        return out
+    for it in data.get("items") or []:
+        if not isinstance(it, dict):
+            continue
+        price = it.get("price") if isinstance(it.get("price"), dict) else {}
+        out.append({"price_id": price.get("id") or it.get("price_id") or "",
+                    "quantity": max(0, _cents(it.get("quantity") or 1)),
+                    "subtotal": 0, "discount": 0, "has_totals": False})
+    return out
+
+
 def _transaction(data):
-    """One payment, with the price it paid for.
+    """One payment, with what it paid for.
 
     A wallet load is a one-time price and nothing else: there is no subscription
     to confirm and no session for our side to re-read, so the completed
     transaction IS the receipt and this is where the amount has to survive.
-    `amount_cents` is Paddle's own total, kept only to log against; the credit
-    itself comes from the price id (see wallet_amount), because a total can
-    carry tax and a price cannot.
+    The credit is worked out from `lines` (see wallet_cents): each wallet
+    price times its quantity, less its share of any discount, and never more
+    than `amount_cents` when that is in dollars. Tax is left out on purpose:
+    it is collected for the tax office, not loaded into the wallet.
     """
     data = data or {}
     price_id, product_id = _price_of(data.get("items"))
     totals = ((data.get("details") or {}).get("totals") or {})
-    try:
-        total = int(totals.get("total") or 0)
-    except (TypeError, ValueError):
-        total = 0
     return {"transaction_id": data.get("id") or "",
             "subscription_id": data.get("subscription_id") or "",
             "customer_id": data.get("customer_id") or "",
             "status": str(data.get("status") or "").lower(),
             "price_id": price_id,
             "product_id": product_id,
-            "amount_cents": total,
+            "lines": _lines(data),
+            "amount_cents": _cents(totals.get("total")),
+            "tax_cents": _cents(totals.get("tax")),
+            "has_total": "total" in totals,
             "currency": str(totals.get("currency_code")
                             or (data.get("currency_code") or "")).lower(),
             "user_id": _custom_user(data)}
+
+
+def wallet_cents(tx, amount_of=None):
+    """US cents a completed transaction loads into the wallet.
+
+    Per line: the wallet price's face value times the quantity, scaled by
+    what was actually paid for that line, (subtotal - discount) / subtotal,
+    so a 50% coupon loads half and a free one loads nothing. The scale is a
+    ratio, so it holds whatever currency Paddle localized the checkout into.
+    Then, when the transaction was in dollars, the result is capped at the
+    total less tax: the wallet never holds more than the card paid.
+    """
+    amount_of = amount_of or wallet_amount
+    cents = 0.0
+    for ln in (tx or {}).get("lines") or []:
+        face = int(amount_of(ln.get("price_id") or "") or 0)
+        qty = int(ln.get("quantity") or 0)
+        if face <= 0 or qty <= 0:
+            continue
+        line = face * qty
+        sub = int(ln.get("subtotal") or 0)
+        if ln.get("has_totals") and sub > 0:
+            paid = max(0, sub - int(ln.get("discount") or 0))
+            line = line * min(1.0, paid / float(sub))
+        cents += line
+    cents = int(round(cents))
+    if (tx or {}).get("has_total") and (tx.get("currency") or "") == "usd":
+        cents = min(cents, max(0, int(tx.get("amount_cents") or 0)
+                               - int(tx.get("tax_cents") or 0)))
+    return max(0, cents)
+
+
+REFUND_ACTIONS = ("refund", "chargeback")
+
+
+def _adjustment(data):
+    """A refund, credit or chargeback against an earlier transaction."""
+    data = data or {}
+    totals = data.get("totals") or {}
+    return {"adjustment_id": data.get("id") or "",
+            "transaction_id": data.get("transaction_id") or "",
+            "customer_id": data.get("customer_id") or "",
+            "action": str(data.get("action") or "").lower(),
+            "status": str(data.get("status") or "").lower(),
+            "reason": str(data.get("reason") or "")[:200],
+            "amount_cents": _cents(totals.get("total")),
+            "currency": str(totals.get("currency_code")
+                            or data.get("currency_code") or "").lower()}
 
 
 def _customer(data):
@@ -377,7 +465,8 @@ def _customer(data):
 def normalize_event(event):
     """One shape for every delivery the core mirrors.
 
-    kind is "customer", "subscription", "transaction" or "ignore". The core
+    kind is "customer", "subscription", "transaction", "adjustment" or
+    "ignore". The core
     decides what to store; anything it does not recognize it acknowledges and
     drops, which is what keeps Paddle from retrying a type we do not handle.
     """
@@ -392,7 +481,8 @@ def normalize_event(event):
            "kind": "ignore",
            "customer": None,
            "subscription": None,
-           "transaction": None}
+           "transaction": None,
+           "adjustment": None}
     if etype.startswith("customer."):
         out["kind"] = "customer"
         out["customer"] = _customer(data)
@@ -408,6 +498,11 @@ def normalize_event(event):
         out["kind"] = "transaction"
         out["customer"] = _customer(data)
         out["transaction"] = _transaction(data)
+    elif etype.startswith("adjustment."):
+        # Refunds and chargebacks used to fall through to "ignore": the money
+        # went back to the card and nothing here knew.
+        out["kind"] = "adjustment"
+        out["adjustment"] = _adjustment(data)
     return out
 
 
@@ -518,6 +613,10 @@ class Paddle:
     def wallet_amount(self, price_id):
         """Dollars a wallet price id loads, 0 when we do not sell it."""
         return wallet_amount(price_id)
+
+    def wallet_cents(self, tx):
+        """Cents a completed transaction loads (see the module function)."""
+        return wallet_cents(tx, self.wallet_amount)
 
     # -- webhooks ------------------------------------------------------------
     def verify_webhook(self, raw, signature):

@@ -165,7 +165,7 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     there is no checkout session for /credits/confirm to read back. So this
     delivery is the only receipt that will exist, and without it a buyer
     pays and their balance never moves. Credited once per transaction id;
-    an unknown price credits nothing (a wrong amount here would hand out
+    a transaction with no wallet line credits nothing (a wrong amount here would hand out
     money the card was never charged).
     """
     tx = tx or {}
@@ -175,10 +175,13 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
     if not tid:
         return {"credited": False, "detail": "no transaction id"}
     cents = 0
-    fn = getattr(pp, "wallet_amount", None)
+    # What was paid, not the first item's sticker: every wallet line times its
+    # quantity, less discounts, never above the dollars charged (see
+    # payments_paddle.wallet_cents).
+    fn = getattr(pp, "wallet_cents", None)
     if callable(fn):
         try:
-            cents = int(fn(tx.get("price_id") or "") or 0)
+            cents = int(fn(tx) or 0)
         except (TypeError, ValueError):
             cents = 0
     if cents <= 0:
@@ -202,3 +205,54 @@ def credit_wallet_tx(conn, pp, tx, cust=None):
                 note="wallet +$%.2f (%s)" % (usd, tid))):
         return {"credited": False, "detail": "already credited", "user": uid}
     return {"credited": True, "user": uid, "usd": usd}
+
+
+REFUND_ACTIONS = ("refund", "chargeback")
+
+
+def record_refund(conn, adj):
+    """Put a refund or chargeback of a wallet load where support will see it.
+
+    Recorded, not debited. The money has gone back to the card, but some of
+    the load may already be spent on audio that exists, and accounting.adjust
+    refuses to take a balance below zero; a clawback that guessed would either
+    fail half-way or charge the reader for a run they already paid for. So
+    the wallet history gets a zero-delta "refund" row naming the transaction
+    and the amount, the server log gets an ALERT, and support decides with
+    adjust(). Once per adjustment id: Paddle sends created and updated for
+    the same one. Only approved refunds and chargebacks of a transaction we
+    credited are recorded; a pending one may still be rejected.
+    """
+    adj = adj or {}
+    action = adj.get("action") or ""
+    if action not in REFUND_ACTIONS:
+        return {"recorded": False, "detail": "not a refund"}
+    if (adj.get("status") or "") != "approved":
+        return {"recorded": False, "detail": "not approved yet"}
+    tid = (adj.get("transaction_id") or "").strip()
+    paid = conn.execute(
+        "SELECT user_id, chars FROM payment_events WHERE id=? AND kind='wallet'",
+        (tid,)).fetchone() if tid else None
+    if not paid or not paid["user_id"]:
+        return {"recorded": False, "detail": "not a wallet load"}
+    uid = paid["user_id"]
+    aid = (adj.get("adjustment_id") or "").strip() or tid
+    amount = int(adj.get("amount_cents") or 0) / 100.0
+    unit = (adj.get("currency") or "usd").upper()
+    note = ("Paddle %s of %.2f %s approved for %s (%s); credited %.2f USD, "
+            "wallet not debited, for support to review"
+            % (action, amount, unit, tid, aid, int(paid["chars"] or 0) / 100.0))
+    try:
+        accounting._entry(conn, uid, "refund", 0.0, "USD", None, None, note,
+                          entry_id="refund:" + aid)
+        conn.commit()
+    except Exception as e:
+        if not db.is_duplicate(e):
+            raise
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {"recorded": False, "detail": "already recorded", "user": uid}
+    print("fireside: ALERT %s (user %s)" % (note, uid), file=sys.stderr)
+    return {"recorded": True, "user": uid, "action": action}

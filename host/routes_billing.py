@@ -613,6 +613,9 @@ class BillingRoutes:
             if out.get("kind") == "transaction" and out.get("transaction"):
                 out["wallet"] = self._credit_wallet_tx(pp, out["transaction"],
                                                        out.get("customer"))
+            if out.get("kind") == "adjustment" and out.get("adjustment"):
+                out["refund"] = paymentapply.record_refund(self.conn,
+                                                           out["adjustment"])
             return 200, out
         ref = ""
         rfn = getattr(pp, "webhook_reference", None)

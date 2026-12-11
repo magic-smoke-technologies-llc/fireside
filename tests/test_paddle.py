@@ -882,8 +882,8 @@ class TestStorageSubscription(unittest.TestCase):
         self.assertEqual(billing.blocks(self.app.conn, "user_1"), 1)
 
 
-class TestWalletCredit(unittest.TestCase):
-    """The wallet load's only receipt is the completed transaction."""
+class _WalletCase(unittest.TestCase):
+    """An app with the Paddle provider registered and a signed post."""
 
     def setUp(self):
         from host.app import App
@@ -902,6 +902,10 @@ class TestWalletCredit(unittest.TestCase):
     def post(self, event):
         body = json.dumps(event, separators=(",", ":")).encode("utf-8")
         return self.app.payment_webhook(body, sign(body), "paddle")
+
+
+class TestWalletCredit(_WalletCase):
+    """The wallet load's only receipt is the completed transaction."""
 
     def test_a_completed_load_credits_the_wallet_once(self):
         status, out = self.post(tx_event())
@@ -962,3 +966,139 @@ class TestSignatureHeader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WALLET_10 = paddle.DEFAULT_WALLET_PRICES["10"]
+
+
+def tx_lines(lines, total=None, tax=0, currency="USD", eid="ntf_tx_lines",
+             line_items=True):
+    """A completed transaction with several items. `lines` is a list of
+    (price_id, quantity, subtotal_cents, discount_cents)."""
+    items, details = [], []
+    for pid, qty, sub, disc in lines:
+        items.append({"price": {"id": pid}, "quantity": qty})
+        details.append({"price_id": pid, "quantity": qty,
+                        "totals": {"subtotal": str(sub), "discount": str(disc),
+                                   "tax": "0", "total": str(sub - disc)}})
+    subtotal = sum(l[2] for l in lines)
+    discount = sum(l[3] for l in lines)
+    if total is None:
+        total = subtotal - discount + tax
+    totals = {"subtotal": str(subtotal), "discount": str(discount),
+              "tax": str(tax), "total": str(total), "currency_code": currency}
+    det = {"totals": totals}
+    if line_items:
+        det["line_items"] = details
+    return {"event_id": eid, "event_type": "transaction.completed",
+            "occurred_at": "2026-11-13T12:00:00Z",
+            "data": {"id": "txn_multi", "status": "completed",
+                     "customer_id": "ctm_1", "currency_code": currency,
+                     "items": items, "details": det,
+                     "custom_data": {paddle.METADATA_KEY: "user_1"}}}
+
+
+def adjustment_event(action="refund", status="approved", txn="txn_1",
+                     total=500, eid="ntf_adj_1", adj="adj_1"):
+    return {"event_id": eid, "event_type": "adjustment.created",
+            "occurred_at": "2026-11-14T12:00:00Z",
+            "data": {"id": adj, "action": action, "status": status,
+                     "transaction_id": txn, "customer_id": "ctm_1",
+                     "reason": "requested by customer", "currency_code": "USD",
+                     "totals": {"subtotal": str(total), "tax": "0",
+                                "total": str(total), "currency_code": "USD"}}}
+
+
+class TestWalletCreditIsWhatWasPaid(_WalletCase):
+    """The credit used to be the first item's price and nothing else: a
+    quantity of three loaded one, a second item loaded nothing, and a 50%
+    discount still loaded the full price. The total was logged, never read."""
+
+    def credited(self, event):
+        status, out = self.post(event)
+        self.assertEqual(status, 200, out)
+        return out, self.accounting.balance(self.app.conn, "user_1")
+
+    def test_quantity_is_counted(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 3, 1500, 0)]))
+        self.assertTrue(out["wallet"]["credited"], out)
+        self.assertEqual(bal, 15.0)
+
+    def test_every_wallet_item_is_counted(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 0),
+                                           (WALLET_10, 1, 1000, 0)]))
+        self.assertEqual(bal, 15.0)
+
+    def test_a_plan_item_beside_a_load_adds_nothing_to_the_wallet(self):
+        out, bal = self.credited(tx_lines([(READER_MONTH, 1, 500, 0),
+                                           (WALLET_5, 1, 500, 0)]))
+        self.assertEqual(bal, 5.0)
+
+    def test_a_discount_is_not_credited_as_money(self):
+        out, bal = self.credited(tx_lines([(WALLET_10, 1, 1000, 500)]))
+        self.assertEqual(bal, 5.0)
+
+    def test_a_full_discount_credits_nothing(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 500)]))
+        self.assertFalse(out["wallet"]["credited"], out)
+        self.assertEqual(bal, 0)
+
+    def test_tax_is_not_credited(self):
+        out, bal = self.credited(tx_lines([(WALLET_5, 1, 500, 0)], tax=100))
+        self.assertEqual(bal, 5.0)
+
+    def test_never_more_than_the_dollars_paid(self):
+        # No per-line detail, and a total below the list price: the total wins.
+        out, bal = self.credited(tx_lines([(WALLET_10, 1, 1000, 0)], total=300,
+                                          line_items=False))
+        self.assertEqual(bal, 3.0)
+
+
+class TestRefundsAreRecorded(_WalletCase):
+    """A refund or chargeback used to normalize to "ignore": the money went
+    back to the card and the wallet kept it, with no trace for support."""
+
+    def test_adjustment_normalizes(self):
+        ev = normalize_event(adjustment_event())
+        self.assertEqual(ev["kind"], "adjustment")
+        self.assertEqual(ev["adjustment"]["transaction_id"], "txn_1")
+        self.assertEqual(ev["adjustment"]["action"], "refund")
+        self.assertEqual(ev["adjustment"]["amount_cents"], 500)
+
+    def test_an_approved_refund_of_a_load_is_recorded_not_debited(self):
+        self.post(tx_event())
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        status, out = self.post(adjustment_event())
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["refund"]["recorded"], out)
+        self.assertEqual(self.accounting.balance(self.app.conn, "user_1"), 5.0)
+        rows = [r for r in self.accounting.ledger_entries(self.app.conn, "user_1")
+                if r["kind"] == "refund"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["delta"], 0)
+        self.assertIn("5.00", rows[0]["note"])
+        self.assertIn("txn_1", rows[0]["note"])
+        # Paddle sends adjustment.updated for the same adjustment later.
+        ev = adjustment_event(eid="ntf_adj_2")
+        ev["event_type"] = "adjustment.updated"
+        self.post(ev)
+        rows = [r for r in self.accounting.ledger_entries(self.app.conn, "user_1")
+                if r["kind"] == "refund"]
+        self.assertEqual(len(rows), 1)
+
+    def test_a_chargeback_is_recorded(self):
+        self.post(tx_event())
+        status, out = self.post(adjustment_event(action="chargeback",
+                                                 status="approved"))
+        self.assertTrue(out["refund"]["recorded"], out)
+
+    def test_a_pending_refund_records_nothing_yet(self):
+        self.post(tx_event())
+        status, out = self.post(adjustment_event(status="pending_approval"))
+        self.assertEqual(status, 200, out)
+        self.assertFalse(out["refund"]["recorded"], out)
+
+    def test_a_refund_of_something_that_was_not_a_load_is_left_alone(self):
+        status, out = self.post(adjustment_event(txn="txn_plan"))
+        self.assertEqual(status, 200, out)
+        self.assertFalse(out["refund"]["recorded"], out)
