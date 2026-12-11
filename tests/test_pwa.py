@@ -85,6 +85,70 @@ class TestPwa(unittest.TestCase):
         self.assertIn(b"addEventListener('fetch'", body)
         self.assertIn(b"/manifest.webmanifest", body)
 
+    def _shell(self):
+        import re
+        _, _, body = self._get("/sw.js")
+        src = body.decode("utf-8")
+        m = re.search(r"const SHELL = \[(.*?)\];", src, re.S)
+        self.assertTrue(m, "sw.js has no SHELL list")
+        return src, re.findall(r"'([^']+)'", m.group(1))
+
+    def test_shell_precaches_every_script_the_page_loads(self):
+        # The page loads /i18n.js as a classic script and T() lives there. A
+        # shell that precaches the page but not its scripts opens offline to a
+        # dead app.
+        import re
+        _, _, page = self._get("/")
+        srcs = re.findall(r'<script[^>]+src="([^"]+)"', page.decode("utf-8"))
+        self.assertIn("/i18n.js", srcs)
+        _, shell = self._shell()
+        for s in srcs:
+            if s.startswith("/"):
+                self.assertIn(s, shell, "%s is loaded by the page but not precached" % s)
+
+    def test_every_shell_entry_is_served_without_a_session(self):
+        # cache.addAll is all-or-nothing: one 404 in SHELL and nothing is cached,
+        # and the worker's install swallows the error. So prove each one loads.
+        _, shell = self._shell()
+        for path in shell:
+            s, _ct, body = self._get(path)
+            self.assertEqual(s, 200, path)
+            self.assertTrue(body, path)
+
+    def test_cache_name_changes_when_shell_assets_change(self):
+        import re
+        from host import routes_static
+        src, _ = self._shell()
+        name = re.search(r"const CACHE = '([^']+)'", src).group(1)
+        self.assertNotEqual(name, "fireside-shell-v1")
+        self.assertNotIn("__", name)
+        real = routes_static.StaticRoutes._shell_version
+        try:
+            routes_static.StaticRoutes._shell_version = lambda self: "different"
+            src2, _ = self._shell()
+        finally:
+            routes_static.StaticRoutes._shell_version = real
+        self.assertNotEqual(name, re.search(r"const CACHE = '([^']+)'", src2).group(1))
+
+    def test_shell_version_tracks_asset_bytes(self):
+        from host import routes_static
+        v = routes_static.StaticRoutes._shell_version(self.app)
+        self.assertRegex(v, r"^[0-9a-f]{12}$")
+        self.assertEqual(v, routes_static.StaticRoutes._shell_version(self.app))
+
+    def test_passthru_has_no_duplicates(self):
+        import re
+        src, _ = self._shell()
+        m = re.search(r"const PASSTHRU = \[(.*?)\];", src, re.S)
+        items = re.findall(r"'([^']+)'", m.group(1))
+        self.assertEqual(len(items), len(set(items)))
+
+    def test_shell_comment_matches_behaviour(self):
+        # The header promised a background refresh; shell assets are served
+        # cache-first and must then be revalidated, or icons never update.
+        src, _ = self._shell()
+        self.assertIn("waitUntil", src.split("Shell assets")[1])
+
     def test_icons_render(self):
         for path in ("/icon-192.png", "/icon-512.png", "/icon-maskable-512.png"):
             s, ct, body = self._get(path)

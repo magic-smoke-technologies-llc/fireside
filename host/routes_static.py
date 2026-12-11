@@ -5,6 +5,7 @@ moved here verbatim so no one file holds the whole server. They use the App's
 own state (self.conn, self.host, ...) and each other through self.
 """
 
+import hashlib
 import json
 import os
 from host import connections, i18n, payments, plans, quota
@@ -231,9 +232,37 @@ class StaticRoutes:
         with open(os.path.join(UI_DIR, "manifest.webmanifest"), "rb") as f:
             return 200, {"_raw": f.read(), "_mime": "application/manifest+json"}
 
+    def _shell_version(self):
+        """A short digest of every file the service worker precaches.
+
+        It names the cache, so a build that changes the page, the i18n code or
+        catalogs, the manifest or an icon is a new worker (its bytes differ) with
+        a new cache, and the old one is dropped on activate.
+        """
+        h = hashlib.sha256(HOST_VERSION.encode("utf-8"))
+        i18n_dir = os.path.join(UI_DIR, "i18n")
+        try:
+            catalogs = sorted(n for n in os.listdir(i18n_dir) if n.endswith(".json"))
+        except OSError:
+            catalogs = []
+        files = [os.path.join(UI_DIR, n) for n in (
+            "index.html", "i18n.js", "manifest.webmanifest")]
+        files += [os.path.join(i18n_dir, n) for n in catalogs]
+        files += [os.path.join(ASSETS_DIR, n) for n in (
+            "favicon.ico", "icon-192.png", "icon-512.png", "icon-maskable-512.png")]
+        for path in files:
+            try:
+                with open(path, "rb") as f:
+                    h.update(f.read())
+            except OSError:
+                h.update(b"-")
+        return h.hexdigest()[:12]
+
     def service_worker(self, q, body):
-        with open(os.path.join(UI_DIR, "sw.js"), "rb") as f:
-            return 200, {"_raw": f.read(), "_mime": "text/javascript; charset=utf-8"}
+        with open(os.path.join(UI_DIR, "sw.js"), "r", encoding="utf-8") as f:
+            src = f.read().replace("__SHELL_VERSION__", self._shell_version())
+        return 200, {"_raw": src.encode("utf-8"),
+                     "_mime": "text/javascript; charset=utf-8"}
 
     def icon192(self, q, body):
         return self._asset("icon-192.png", "image/png")
