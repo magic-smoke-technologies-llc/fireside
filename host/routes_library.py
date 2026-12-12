@@ -9,7 +9,7 @@ import base64
 import time
 import urllib.error
 import zipfile
-from host import auth, billing, bookmeta, connections, contracts, credentials, disambig, draft as drafts, example, grants, jobs, library, netguard, playback, quota, stats, tags as tagmod
+from host import auth, authors as authornames, billing, bookmeta, connections, contracts, credentials, disambig, draft as drafts, example, grants, jobs, library, netguard, playback, quota, stats, tags as tagmod
 from host.egress import fetch as _fetch
 from host.appsupport import _detail, _swallowed, _truthy
 
@@ -128,8 +128,12 @@ class LibraryRoutes:
             self._maybe_cover(existing, book)
             if _truthy(body.get("model_pass")):
                 self._model_pass_on(existing, user)
+            author = authornames.apply_alias(self.conn, user, existing)
             out = {"book_id": existing, "title": getattr(book, "title", ""),
                    "chapters": len(getattr(book, "chapters", [])),
+                   "author": author,
+                   "author_suggestions": authornames.suggestions(
+                       self.conn, user, author),
                    "replaced": True}
             out.update(swapped)
             return 200, out
@@ -142,8 +146,15 @@ class LibraryRoutes:
         # whole book is minutes, and an import is a click.
         if _truthy(body.get("model_pass")):
             self._model_pass_on(bid, user)
+        # A name this account already merged lands on the chosen spelling at
+        # import, before anyone sees it, and a name that merely looks close is
+        # handed back as a question for the page to ask once.
+        author = authornames.apply_alias(self.conn, user, bid)
         return 200, {"book_id": bid, "title": getattr(book, "title", ""),
                      "chapters": len(getattr(book, "chapters", [])),
+                     "author": author,
+                     "author_suggestions": authornames.suggestions(
+                         self.conn, user, author),
                      "model_pass": disambig.opted_in(self.conn, bid)}
 
     def _refusal(self, e, user, plugin):
@@ -668,6 +679,7 @@ class LibraryRoutes:
         b = library.get_book(self.conn, book_id) or {}
         meta = b.get("meta") or {}
         return {"id": book_id, "title": b.get("title", ""),
+                "name": self._display_name(b),
                 "author": b.get("author", ""), "cover": b.get("cover", ""),
                 # where the work came from, so the play page can credit it: the
                 # reader named both when it read the book, and this is only a
@@ -702,6 +714,89 @@ class LibraryRoutes:
             return 400, {"error": "a book needs a title"}
         library.set_user_details(self.conn, book_id, **fields)
         return 200, {"ok": True, "book": self._book_payload(book_id)}
+
+    # ---- naming: how the shelf says a book's name --------------------------
+    # A pattern over the fields a book already has. It is a view, never a
+    # rewrite: clearing it restores the titles, and search, series and audio
+    # keys keep reading the stored columns they always did.
+
+    def _pattern(self, uid):
+        return connections.get_name_pattern(self.conn, uid)
+
+    def _display_name(self, b):
+        if not b:
+            return ""
+        pattern = self._pattern(b.get("user_id") or "")
+        if not pattern:
+            return b.get("title") or ""
+        series = (b.get("series") or [None])[0]
+        return authornames.render_pattern(
+            pattern, authornames.fields_for(b, series))
+
+    def _name_samples(self, uid, pattern, limit=8):
+        books = library.list_books(self.conn, uid)
+        out = []
+        for b in books[:limit]:
+            fields = authornames.fields_for(
+                b, (b.get("series") or [None])[0])
+            out.append({"id": b["id"], "title": b.get("title") or "",
+                        "author": b.get("author") or "",
+                        "name": authornames.render_pattern(pattern, fields)})
+        return out
+
+    def names_get(self, q, body):
+        """The pattern, a few books named by it, and the authors on this shelf."""
+        uid = self._uid(q, body)
+        pattern = self._pattern(uid)
+        gs = authornames.groups(self.conn, uid)
+        return 200, {"pattern": pattern,
+                     "tokens": list(authornames.NAME_TOKENS),
+                     "sample": self._name_samples(uid, pattern),
+                     "authors": gs,
+                     "same": authornames.suggestions(self.conn, uid)}
+
+    def names_preview(self, q, body):
+        """Name a handful of real books with a pattern the reader is typing.
+
+        Nothing is saved here, so the preview costs no write and a half-typed
+        pattern leaves nothing behind.
+        """
+        uid = self._uid(q, body)
+        pattern = str(body.get("pattern") or "")[:200]
+        return 200, {"sample": self._name_samples(uid, pattern)}
+
+    def authors_merge(self, q, body):
+        """Fold the spellings the caller names onto one: books, then an alias
+        so the next import arrives right instead of asking again."""
+        uid = self._uid(q, body)
+        if not uid:
+            return 401, {"error": "auth required"}
+        from_names = body.get("from") or []
+        if isinstance(from_names, str):
+            from_names = [from_names]
+        to = str(body.get("to") or "").strip()
+        if not to:
+            return 400, {"error": "say which spelling to keep"}
+        try:
+            out = authornames.merge(self.conn, uid, from_names, to)
+        except ValueError as e:
+            return 400, {"error": str(e)}
+        return 200, {"ok": True, "moved": out["moved"],
+                     "alias": out["alias"],
+                     "authors": authornames.groups(self.conn, uid)}
+
+    def authors_apart(self, q, body):
+        """This pair is two people. Remember it so the question stops."""
+        uid = self._uid(q, body)
+        if not uid:
+            return 401, {"error": "auth required"}
+        ka = authornames.author_key(body.get("a") or "")
+        kb = authornames.author_key(body.get("b") or "")
+        if not ka or not kb or ka == kb:
+            return 400, {"error": "two different names are needed"}
+        authornames.remember_different(self.conn, uid, ka, kb)
+        return 200, {"ok": True,
+                     "same": authornames.suggestions(self.conn, uid)}
 
     def book_read_set(self, q, body):
         """Mark a book read or unread. Nothing is charged and no text moves: it

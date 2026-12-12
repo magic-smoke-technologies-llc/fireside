@@ -1470,6 +1470,7 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
       <button data-p="voice" data-t="Voice">Voice</button>
       <button data-p="reading" data-t="Reading">Reading</button>
       <button data-p="words" data-t="Words">Words</button>
+      <button data-p="names" data-t="Names">Names</button>
       <button data-p="party" data-t="3rd party">3rd party</button>
       <button data-p="account" data-t="Account">Account</button>
     </nav>
@@ -1588,6 +1589,27 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
         <button class="btn" id="pronsave" type="button" data-t="Save">Save</button>
       </div>
       <div id="pronmsg" class="sub" style="margin-top:8px"></div>
+    </div>
+
+    <div class="setpanel" data-p="names">
+      <h3 style="margin-top:24px" data-t="How books are named">How books are named</h3>
+      <p class="sub" data-t="A pattern built from what each book already carries. It changes how the shelf says a name, not the stored title, so clearing it brings every title back. A title you typed yourself is left alone.">A pattern built from what each book already carries. It changes how the shelf says a name, not the stored title, so clearing it brings every title back. A title you typed yourself is left alone.</p>
+      <label for="namepat" data-t="Name pattern">Name pattern</label>
+      <input type="text" id="namepat" maxlength="200" autocomplete="off" spellcheck="false" placeholder="{author} - [{series} {number}] - {title}" data-t-ph="{author} - [{series} {number}] - {title}">
+      <p class="hint" data-t="Tokens: {author}, {title}, {series}, {number}, {year}, {publisher}, {tags}. A [group] keeps its brackets only when everything inside it has a value, so a standalone book loses its series part instead of showing an empty pair.">Tokens: {author}, {title}, {series}, {number}, {year}, {publisher}, {tags}. A [group] keeps its brackets only when everything inside it has a value, so a standalone book loses its series part instead of showing an empty pair.</p>
+      <div id="nameprev" class="nameprev"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn" id="namesave" type="button" data-t="Save pattern">Save pattern</button>
+        <button class="btn quiet" id="nameclear" type="button" data-t="Use plain titles">Use plain titles</button>
+      </div>
+      <div id="namemsg" class="sub" style="margin-top:8px"></div>
+      <h3 style="margin-top:30px" data-t="Authors">Authors</h3>
+      <p class="sub" data-t="One row per name on your shelf, and how many books carry it. Type the spelling you want and press Combine: every book on that name moves to it, and the next import with the old spelling arrives right.">One row per name on your shelf, and how many books carry it. Type the spelling you want and press Combine: every book on that name moves to it, and the next import with the old spelling arrives right.</p>
+      <div id="authorrows"></div>
+      <h3 style="margin-top:26px" data-t="Looks like the same person">Looks like the same person</h3>
+      <p class="sub" data-t="Close spellings of one name. Merging remembers the answer; saying they are different people stops the question for good.">Close spellings of one name. Merging remembers the answer; saying they are different people stops the question for good.</p>
+      <div id="samepairrows"></div>
+      <div id="authormsg" class="sub" style="margin-top:8px"></div>
     </div>
 
     <!-- Credentials for the sites books come from are their own room now
@@ -2024,6 +2046,17 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
   </div>
 </div>
 
+<div class="modal" id="authdlg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Same author?" data-t-aria="Same author?">
+    <h3 data-t="Same author?">Same author?</h3>
+    <p class="small" id="authdtext"></p>
+    <div class="connrow" style="margin-top:16px">
+      <button class="btn quiet" id="authdiff" type="button" data-t="Different people">Different people</button>
+      <button class="btn" id="authmerge" type="button" data-t="Yes, merge them">Yes, merge them</button>
+    </div>
+  </div>
+</div>
+
 <script>/* translate the static shell before the app script runs; anything the app draws itself uses T() */
 if (window.FS_I18N) FS_I18N.apply(document);</script>
 <script>
@@ -2356,7 +2389,7 @@ function show(v, mode) {
      to work while a book is still opening, and a failed load still leaves the
      reader somewhere they can leave. */
   syncRoute(mode === 'replace' ? 'replace' : undefined);
-  if (v === 'set') { loadPron(); loadLinked(); loadSessions(); loadIngest(); loadPasswordPanel();
+  if (v === 'set') { loadPron(); loadLinked(); loadSessions(); loadIngest(); loadNames(); loadPasswordPanel();
     loadDanger(); setSetTab(localStorage.getItem(SETTAB_KEY), 'replace'); }
   if (v === 'plans') loadPlansPage();
   if (v === 'adm') { if (AUTH.admin) loadAdmin(); else show('lib'); }
@@ -3418,6 +3451,155 @@ async function loadIngest() {
     } catch (e) { $('#ingestmsg').textContent = e.message || T('could not create a key'); }
   };
 }
+// --- names: how the shelf says a book, and who one author is ---------------
+// The pattern is a view over fields the book already carries, so the preview is
+// the feature: the reader sees their own shelf under the pattern before a
+// single title changes. The authors half is about one person under several
+// spellings, and every answer here is remembered by the host.
+let NAMETIMER = null;
+async function loadNames() {
+  const box = $('#authorrows'); if (!box) return;
+  let d = {};
+  try { d = await api('/names'); } catch (_) { d = {}; }
+  if ($('#namepat')) $('#namepat').value = d.pattern || '';
+  renderNamePreview(d.sample || []);
+  renderAuthors(d.authors || []);
+  renderSamePairs(d.same || []);
+}
+function renderNamePreview(rows) {
+  const box = $('#nameprev'); if (!box) return;
+  box.innerHTML = '';
+  if (!rows.length) return;
+  rows.forEach(r => {
+    const line = document.createElement('div');
+    line.style.cssText = 'margin-top:4px;font-size:13.5px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    line.textContent = r.name || r.title || '';
+    box.append(line);
+  });
+}
+async function previewNames() {
+  const pat = ($('#namepat') && $('#namepat').value || '').trim();
+  try {
+    const d = await jpost('/names/preview', { pattern: pat });
+    renderNamePreview(d.sample || []);
+  } catch (_) {}
+}
+async function mergeAuthor(names, to, quiet) {
+  to = (to || '').trim();
+  if (!to) { if ($('#authormsg')) $('#authormsg').textContent = T('Type the spelling to keep first.'); return; }
+  try {
+    const d = await jpost('/authors/merge', { from: names, to: to });
+    const msg = d.moved === 1
+      ? T('Merged 1 book into {name}.', { name: to })
+      : T('Merged {n} books into {name}.', { n: d.moved, name: to });
+    if ($('#authormsg')) $('#authormsg').textContent = msg;
+    if (quiet) idle(msg);
+    await loadLibrary(); loadNames();
+  } catch (e) { if ($('#authormsg')) $('#authormsg').textContent = e.message || T('could not merge those names'); }
+}
+function renderAuthors(gs) {
+  const box = $('#authorrows'); if (!box) return;
+  box.innerHTML = '';
+  if (!gs.length) {
+    const p = document.createElement('p'); p.className = 'small';
+    p.textContent = T('No authors on your shelf yet.');
+    box.append(p); return;
+  }
+  gs.forEach(g => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap';
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.value = g.name; inp.maxLength = 255;
+    inp.style.cssText = 'flex:1 1 220px;min-width:140px';
+    const count = document.createElement('span'); count.className = 'small';
+    count.textContent = g.count === 1 ? T('1 book') : T('{n} books', { n: g.count });
+    const more = document.createElement('span'); more.className = 'small';
+    more.style.flexBasis = '100%';
+    if ((g.names || []).length > 1) {
+      more.textContent = T('also spelled: {names}', { names: g.names.map(n => n.name).join(', ') });
+    }
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn quiet';
+    b.textContent = T('Combine');
+    b.onclick = () => mergeAuthor(g.names.map(n => n.name), inp.value);
+    row.append(inp, count, b, more);
+    box.append(row);
+  });
+}
+function renderSamePairs(pairs) {
+  const box = $('#samepairrows'); if (!box) return;
+  box.innerHTML = '';
+  if (!pairs.length) {
+    const p = document.createElement('p'); p.className = 'small';
+    p.textContent = T('Nothing looks close right now.');
+    box.append(p); return;
+  }
+  pairs.slice(0, 20).forEach(pr => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap';
+    const t = document.createElement('div'); t.className = 'small';
+    t.style.flex = '1 1 200px';
+    t.textContent = T('{a} ({x} books) and {b} ({y} books)', { a: pr.a.name, x: pr.a.count, b: pr.b.name, y: pr.b.count });
+    const same = document.createElement('button'); same.type = 'button'; same.className = 'btn quiet';
+    same.textContent = T('Same person'); same.onclick = () => mergeAuthor([pr.b.name], pr.a.name);
+    const diff = document.createElement('button'); diff.type = 'button'; diff.className = 'btn quiet';
+    diff.textContent = T('Different people');
+    diff.onclick = async () => {
+      try {
+        const d = await jpost('/authors/apart', { a: pr.a.name, b: pr.b.name });
+        renderSamePairs(d.same || []);
+      } catch (e) { if ($('#authormsg')) $('#authormsg').textContent = e.message || T('could not save that'); }
+    };
+    row.append(t, same, diff);
+    box.append(row);
+  });
+}
+if ($('#namepat')) {
+  $('#namepat').oninput = () => { clearTimeout(NAMETIMER); NAMETIMER = setTimeout(previewNames, 350); };
+  $('#namesave').onclick = async () => {
+    const pat = ($('#namepat').value || '').trim();
+    try {
+      await jpost('/prefs', { name_pattern: pat });
+      $('#namemsg').textContent = pat ? T('Saved. The shelf uses it now.') : T('Saved. The shelf shows plain titles.');
+      await loadLibrary(); loadNames();
+    } catch (e) { $('#namemsg').textContent = e.message || T('could not save the pattern'); }
+  };
+  $('#nameclear').onclick = async () => {
+    $('#namepat').value = '';
+    if ($('#namesave')) $('#namesave').click();
+  };
+}
+// The same question after an import, asked once. Yes merges that spelling into
+// the name already on the shelf; "different people" is remembered so a close
+// pair never asks again.
+let PENDING_AUTHOR = null;
+function askAuthor(author, sug) {
+  if (!sug) return;
+  PENDING_AUTHOR = { author: author || '', sug: sug };
+  $('#authdtext').textContent = T('The author on this book, "{a}", looks like "{b}", who has {n} book(s) here. Same person?',
+    { a: author || T('unknown'), b: sug.name, n: sug.count });
+  $('#authdlg').hidden = false;
+  $('#authmerge').focus();
+}
+if ($('#authmerge')) {
+  $('#authmerge').onclick = async () => {
+    const p = PENDING_AUTHOR; $('#authdlg').hidden = true; PENDING_AUTHOR = null;
+    if (!p) return;
+    await mergeAuthor([p.author], p.sug.name, true);
+  };
+  $('#authdiff').onclick = async () => {
+    const p = PENDING_AUTHOR; $('#authdlg').hidden = true; PENDING_AUTHOR = null;
+    if (!p) return;
+    try { await jpost('/authors/apart', { a: p.author, b: p.sug.name }); } catch (_) {}
+  };
+  // Escape leaves the question unanswered: no merge, and no "different" either,
+  // so it can be asked again rather than remembered as a decision nobody made.
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#authdlg').hidden) {
+      $('#authdlg').hidden = true; PENDING_AUTHOR = null;
+    }
+  });
+}
+
 // --- admin: every account, one row each ------------------------------------
 // The operator's page, deliberately outside Settings. One row per account, and
 // the numbers on it come from the server (/admin/accounts), never counted here:
@@ -5624,6 +5806,8 @@ async function doImport(payload, note) {
       idle('Replaced. ' + (kept ? kept + ' chapter' + (kept === 1 ? ' voice' : ' voices') + ' kept, text unchanged.'
                                  : 'The words changed, so it needs voicing again.'));
     } else { idle(''); }
+    const sug = (d.author_suggestions || [])[0];
+    if (sug) askAuthor(d.author || '', sug);
   } catch (e) {
     if (e.status === 409 && e.data && e.data.existing) { askReplace(payload, e.data.existing); return; }
     if (e.data && e.data.series && (e.data.series.works || []).length) { showSeries(e.data.series); return; }
@@ -5765,6 +5949,9 @@ function spineEl(states, curIdx) {
   return d;
 }
 function shelfTags(b) { return (b.tags || []).map(t => t.tag); }
+// What the shelf calls this book: the account's naming pattern when it has
+// one, otherwise the stored title. Every place a name is shown uses this.
+function bkName(b) { return (b && (b.name || b.title)) || ''; }
 // Read or unread, from the shelf. The flag is the reader's own shelf state,
 // held per user by the server, so this is one write and the shelf reloads.
 async function setRead(b, read) {
@@ -5783,16 +5970,16 @@ function shelfCell(b, compact) {
   // In a row the cover is a 34px chip, so it shows a monogram or the real art,
   // never a clipped paragraph of the title.
   const cover = document.createElement('div'); cover.className = 'cover' + (compact ? '' : ' thumb');
-  if (compact) fillCover(cover, b.id, b.title, b.cover);
-  else if (b.cover) fillCover(cover, b.id, b.title, b.cover);
-  else { cover.textContent = (b.title || '?').replace(/^[^\p{L}\p{N}]+/u, '').charAt(0).toUpperCase(); }
+  if (compact) fillCover(cover, b.id, bkName(b), b.cover);
+  else if (b.cover) fillCover(cover, b.id, bkName(b), b.cover);
+  else { cover.textContent = (bkName(b) || '?').replace(/^[^\p{L}\p{N}]+/u, '').charAt(0).toUpperCase(); }
   // direction A: a row is a title, an author and where you are in it. The
   // cover is a 34px thumbnail because a 1,800-book shelf is scanned, not
   // browsed; the progress ticks carry the state the poster used to.
   // a span, not a div: the test harness reads a cell's title by class first but
   // falls back to `div:nth-child(2)`, and a wrapping div would answer that first
   const text = document.createElement('span'); text.className = 'bktext';
-  const t = document.createElement('div'); t.className = 'bktitle'; t.textContent = b.title;
+  const t = document.createElement('div'); t.className = 'bktitle'; t.textContent = bkName(b);
   text.append(t);
   if (b.author) { const a = document.createElement('div'); a.className = 'bkauthor'; a.textContent = b.author; text.append(a); }
   const tags = shelfTags(b);
@@ -5808,7 +5995,7 @@ function shelfCell(b, compact) {
     tick.setAttribute('aria-hidden', 'true');
     cell.setAttribute('role', 'checkbox');
     cell.setAttribute('aria-checked', LIB_SEL.has(b.id) ? 'true' : 'false');
-    cell.setAttribute('aria-label', b.title || '');
+    cell.setAttribute('aria-label', bkName(b));
     state.append(tick);
     cell.append(cover, text, state);
     return cell;
@@ -5931,17 +6118,17 @@ function libMatch(b) {
   if (!libHas(b, libState.chip)) return false;
   const q = libState.q.trim().toLowerCase();
   if (!q) return true;
-  const hay = [b.title, b.author].concat(shelfTags(b),
+  const hay = [bkName(b), b.title, b.author].concat(shelfTags(b),
     (b.series || []).map(s => s.name)).join(' ').toLowerCase();
   return hay.indexOf(q) >= 0;
 }
 function libSorted(list) {
   const by = libState.sort;
   const out = list.slice();
-  if (by === 'title') out.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+  if (by === 'title') out.sort((a, b) => bkName(a).localeCompare(bkName(b)));
   else if (by === 'author') out.sort((a, b) => {
     const x = (a.author || '\uffff'), y = (b.author || '\uffff');
-    return x.localeCompare(y) || (a.title || '').localeCompare(b.title || '');
+    return x.localeCompare(y) || bkName(a).localeCompare(bkName(b));
   });
   else if (by === 'played') out.sort((a, b) => (b.last_played || '').localeCompare(a.last_played || ''));
   return out;
@@ -6339,7 +6526,7 @@ async function openBook(id, jumpPlay) {
     const prog = await api('/progress?user=' + encodeURIComponent(USER) + '&book=' + encodeURIComponent(id));
     const meta = bookById(id) || { title: '(book)' };
     const bk = prog.book || {};
-    book = { id, title: bk.title || meta.title, cover: bk.cover || '',
+    book = { id, title: bkName(bk) || meta.title, cover: bk.cover || '',
              isbn: bk.isbn || '', author: bk.author || '',
              description: bk.description || '', publisher: bk.publisher || '',
              published: bk.published || '', chapters: prog.chapters || [],

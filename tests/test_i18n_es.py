@@ -26,6 +26,9 @@ LOCALE = ROOT / "ui" / "i18n"
 
 # Identical in both languages on purpose: a file extension, an acronym, a name.
 SAME_ON_PURPOSE = {".epub", "ISBN", "fireside", "https://…", "Plan",
+                   # a naming pattern: tokens and separators, no words of either
+                   # language, so it cannot differ between catalogs
+                   "{author} - [{series} {number}] - {title}",
                    # the three tier names, which are names and not sentences
                    "Reader", "Listener", "Studio",
                    # an acronym a reader of either language already knows; the

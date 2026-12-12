@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS books (
     cover_mime VARCHAR(64) DEFAULT '', author VARCHAR(255) DEFAULT '',
     isbn VARCHAR(32) DEFAULT '', publisher VARCHAR(255) DEFAULT '',
     published VARCHAR(64) DEFAULT '', description TEXT,
-    read_at VARCHAR(32) DEFAULT '',
+    read_at VARCHAR(32) DEFAULT '', title_edited INT DEFAULT 0,
     created_at VARCHAR(32));
 CREATE TABLE IF NOT EXISTS chapters (
     book_id VARCHAR(128), idx INT, title TEXT, chars INT,
@@ -226,6 +226,19 @@ CREATE TABLE IF NOT EXISTS ingest_keys (
     label VARCHAR(64) DEFAULT '', created_at VARCHAR(32),
     last_used_at VARCHAR(32) DEFAULT '');
 
+-- A merge the reader made, remembered. `from_key` is an author_key (see
+-- host/authors.py), `to_name` the spelling they chose, so the next import of
+-- "Mccafrey, Anne" arrives as "Anne McCaffrey" instead of asking again.
+CREATE TABLE IF NOT EXISTS author_aliases (
+    user_id VARCHAR(128), from_key VARCHAR(255), to_name VARCHAR(255),
+    created_at VARCHAR(32), PRIMARY KEY (user_id, from_key));
+-- A pair the reader said is NOT one person, so a name that looks close stops
+-- raising the question. The two keys are stored sorted, so a pair is one row
+-- whichever order it was answered in.
+CREATE TABLE IF NOT EXISTS author_kept_apart (
+    user_id VARCHAR(128), a_key VARCHAR(255), b_key VARCHAR(255),
+    created_at VARCHAR(32), PRIMARY KEY (user_id, a_key, b_key));
+
 CREATE TABLE IF NOT EXISTS admin_audit (
     id VARCHAR(64) PRIMARY KEY, actor_id VARCHAR(128) DEFAULT '',
     actor_name VARCHAR(255) DEFAULT '', action VARCHAR(64) DEFAULT '',
@@ -388,6 +401,13 @@ _ADDED_COLUMNS = [
     # '' means follow this device, which is why it is not NULL: an old row and a
     # deliberately unchosen one mean the same thing.
     ("user_prefs", "theme", "VARCHAR(16) DEFAULT ''"),
+    # how the shelf names a book: tokens over the stored fields, rendered at
+    # read time. '' means the plain title, which is what every old row means.
+    ("user_prefs", "name_pattern", "TEXT"),
+    # the reader typed the title themselves, so a naming pattern must not
+    # rename their book. Its own column, because `user_edited` also rises for
+    # an author merge or an ISBN fix, and those must not stop the pattern.
+    ("books", "title_edited", "INT DEFAULT 0"),
     ("renditions", "pron", "VARCHAR(16) DEFAULT ''"),
     # device tracking on a session: a public id to name it, and what it is.
     ("sessions", "sid", "VARCHAR(32) DEFAULT ''"),
