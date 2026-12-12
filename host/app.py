@@ -62,8 +62,9 @@ from host.routes_jobs import JobRoutes
 from host.routes_voice import VoiceRoutes
 from host.routes_admin import AdminRoutes
 from host.routes_account import AccountRoutes
+from host.routes_ingest import IngestRoutes
 
-class App(DisambigRoutes, StaticRoutes, LibraryRoutes, RenderRoutes, BillingRoutes, JobRoutes, VoiceRoutes, AdminRoutes, AccountRoutes):
+class App(DisambigRoutes, StaticRoutes, LibraryRoutes, RenderRoutes, BillingRoutes, JobRoutes, VoiceRoutes, AdminRoutes, AccountRoutes, IngestRoutes):
     def __init__(self, plugins_root=None, db_path=None, storage_id=None,
                  sale_connection=None, rate_limiter=None, hosted=False,
                  require_auth=False):
@@ -306,6 +307,7 @@ GET_ROUTES = {
     "/delete-account": "delete_account",
     "/about": "about", "/contact": "contact", "/kokoro": "kokoro",
     "/pricing": "pricing", "/checkout": "checkout",
+    "/ingest-keys": "ingest_keys_list",
     "/health": "health", "/plugins": "plugins", "/library": "library_list",
     "/series": "series_list", "/tags": "tags_get",
     "/job": "job", "/jobs": "jobs_list", "/progress": "progress", "/chapter": "chapter",
@@ -337,6 +339,8 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/import": "import_book", "/import/preview": "preview_import",
+    "/ingest": "ingest_push",
+    "/ingest-key": "ingest_key_create", "/ingest-keys/delete": "ingest_key_revoke",
     "/import/series": "import_series", "/book/example": "add_example_book",
     "/render": "render", "/voices": "voices",
     "/book/renditions/delete": "remove_renditions", "/book/delete": "delete_book",
@@ -403,7 +407,7 @@ def signature_header(headers, provider_id="stripe"):
 # returned by _doors when the path is not one of the unauthenticated doors
 _NO_DOOR = object()
 
-PUBLIC_ROUTES = {"/", "/index.html", "/i18n.js", "/favicon.ico", "/health", "/auth/providers",
+PUBLIC_ROUTES = {"/ingest", "/", "/index.html", "/i18n.js", "/favicon.ico", "/health", "/auth/providers",
                  "/auth/policy", "/auth/forgot", "/auth/reset", "/me", "/plans",
                  "/privacy", "/terms", "/refunds", "/delete-account", "/pricing",
                  "/checkout",
