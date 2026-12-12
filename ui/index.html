@@ -1666,6 +1666,14 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
         <button class="btn" id="sessall" type="button" data-t="Log out everywhere">Log out everywhere</button>
       </div>
       <div id="sessmsg" class="sub" style="margin-top:8px"></div>
+      <h3 style="margin-top:30px" data-t="Automatic import">Automatic import</h3>
+      <p class="sub" data-t="A key lets a downloader, a folder watcher or a script add books to this account. It can import and nothing else: it cannot read your shelf, voice anything, or change a setting. Revoking it stops the next request.">A key lets a downloader, a folder watcher or a script add books to this account. It can import and nothing else: it cannot read your shelf, voice anything, or change a setting. Revoking it stops the next request.</p>
+      <div id="ingestrows"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <input type="text" id="ingestlabel" placeholder="Name this key (optional)" data-t-ph="Name this key (optional)" style="max-width:260px">
+        <button class="btn" id="ingestnew" type="button" data-t="Create an import key">Create an import key</button>
+      </div>
+      <div id="ingestmsg" class="sub" style="margin-top:8px"></div>
       <h3 style="margin-top:30px" data-t="Privacy &amp; terms">Privacy &amp; terms</h3>
       <div id="gaoptwrap" hidden>
         <label style="display:flex;gap:10px;align-items:flex-start;margin:0 0 6px;font-weight:500;text-transform:none;letter-spacing:0;font-size:15px">
@@ -2348,7 +2356,7 @@ function show(v, mode) {
      to work while a book is still opening, and a failed load still leaves the
      reader somewhere they can leave. */
   syncRoute(mode === 'replace' ? 'replace' : undefined);
-  if (v === 'set') { loadPron(); loadLinked(); loadSessions(); loadPasswordPanel();
+  if (v === 'set') { loadPron(); loadLinked(); loadSessions(); loadIngest(); loadPasswordPanel();
     loadDanger(); setSetTab(localStorage.getItem(SETTAB_KEY), 'replace'); }
   if (v === 'plans') loadPlansPage();
   if (v === 'adm') { if (AUTH.admin) loadAdmin(); else show('lib'); }
@@ -3345,6 +3353,70 @@ async function loadSessions() {
     }
     box.append(row);
   });
+}
+// --- automatic import keys: one per tool, revocable on its own --------------
+// The key is shown once, at mint time, because the host only keeps its hash.
+// A row never names the key itself, only a short id, so the list is safe to
+// draw after the secret has left the screen.
+function _whenText(iso) {
+  if (!iso) return T('never used');
+  return iso;
+}
+async function loadIngest() {
+  const box = $('#ingestrows'); if (!box) return;
+  box.innerHTML = '';
+  let keys = [];
+  try { keys = ((await api('/ingest-keys')) || {}).keys || []; } catch (_) { keys = []; }
+  if (!keys.length) {
+    const p = document.createElement('p'); p.className = 'small';
+    p.textContent = T('No import keys yet.');
+    box.append(p);
+  }
+  keys.forEach(k => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;margin-top:8px';
+    const name = document.createElement('div'); name.style.flex = '1 1 0';
+    const t1 = document.createElement('div');
+    t1.textContent = k.label || T('Import key');
+    const t2 = document.createElement('div'); t2.className = 'small';
+    t2.textContent = T('created {when}', { when: _whenText(k.created_at) }) +
+      ' · ' + (k.last_used_at
+        ? T('last used {when}', { when: _whenText(k.last_used_at) })
+        : T('never used'));
+    name.append(t1, t2);
+    row.append(name);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn quiet';
+    b.textContent = T('Revoke');
+    b.onclick = async () => {
+      try {
+        await jpost('/ingest-keys/delete', { id: k.id });
+        $('#ingestmsg').textContent = T('That key no longer works.');
+        loadIngest();
+      } catch (e) { $('#ingestmsg').textContent = e.message || T('could not revoke the key'); }
+    };
+    row.append(b);
+    box.append(row);
+  });
+  const btn = $('#ingestnew');
+  if (btn) btn.onclick = async () => {
+    const label = ($('#ingestlabel') && $('#ingestlabel').value || '').trim();
+    try {
+      const d = await jpost('/ingest-key', { label });
+      $('#ingestmsg').textContent = '';
+      const line = document.createElement('div');
+      line.style.cssText = 'margin-top:6px;word-break:break-all';
+      line.textContent = T('This key is shown once. Copy it now: {key}', { key: d.key });
+      const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'btn quiet';
+      copy.textContent = T('Copy key');
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(d.key); copy.textContent = T('Copied'); }
+        catch (_) { copy.textContent = T('select and copy it'); }
+      };
+      $('#ingestmsg').append(line, copy);
+      if ($('#ingestlabel')) $('#ingestlabel').value = '';
+      loadIngest();
+    } catch (e) { $('#ingestmsg').textContent = e.message || T('could not create a key'); }
+  };
 }
 // --- admin: every account, one row each ------------------------------------
 // The operator's page, deliberately outside Settings. One row per account, and

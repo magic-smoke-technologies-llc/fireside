@@ -1,0 +1,18 @@
+# fireside automatic import, next to LazyLibrarian on the same host.
+services:
+  fireside-ingest:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: python /app/fireside_watch.py
+    environment:
+      FIRESIDE_URL: https://readfireside.com
+      FIRESIDE_INGEST_KEY: ${FIRESIDE_INGEST_KEY:?set it in .env}
+      BOOK_DIR: /books/ebook
+      STATE_FILE: /state/sent.json
+      INTERVAL_SECONDS: "300"
+      MIN_AGE_SECONDS: "90"
+      # BACKFILL: "1"
+    volumes:
+      - .:/app:ro
+      - /mnt/user/media/ebooks/ebook:/books/ebook:ro
+      - /mnt/user/appdata/fireside-ingest:/state

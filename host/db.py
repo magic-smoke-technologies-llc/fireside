@@ -218,6 +218,14 @@ CREATE TABLE IF NOT EXISTS notifications (
 -- whether it was applied or refused, and what the balance was either side. An
 -- audit line is never updated or deleted, and the host never derives it from
 -- the ledger after the fact.
+-- Ingest keys: an outside tool's way in. A key names one account and opens
+-- POST /ingest only. Stored as a sha256, so a copy of this table is not a
+-- working credential.
+CREATE TABLE IF NOT EXISTS ingest_keys (
+    token_hash VARCHAR(64) PRIMARY KEY, user_id VARCHAR(128) DEFAULT '',
+    label VARCHAR(64) DEFAULT '', created_at VARCHAR(32),
+    last_used_at VARCHAR(32) DEFAULT '');
+
 CREATE TABLE IF NOT EXISTS admin_audit (
     id VARCHAR(64) PRIMARY KEY, actor_id VARCHAR(128) DEFAULT '',
     actor_name VARCHAR(255) DEFAULT '', action VARCHAR(64) DEFAULT '',
@@ -432,6 +440,7 @@ _ADDED_INDEXES = [
     ("idx_listens_user_book", "listens", "user_id, book_id"),
     # the bell reads one account's rows newest-first
     ("idx_notices_user", "notifications", "user_id, created_at"),
+    ("idx_ingest_keys_user", "ingest_keys", "user_id"),
 ]
 
 
