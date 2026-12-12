@@ -299,8 +299,11 @@ class VoiceRoutes:
             kw["reading"] = body.get("reading")
         if "theme" in body:
             kw["theme"] = body.get("theme") or ""
+        if "name_pattern" in body:
+            kw["name_pattern"] = body.get("name_pattern") or ""
         connections.set_prefs(self.conn, uid, **kw)
-        return 200, {"ok": True, "theme": connections.get_theme(self.conn, uid)}
+        return 200, {"ok": True, "theme": connections.get_theme(self.conn, uid),
+                     "name_pattern": connections.get_name_pattern(self.conn, uid)}
 
     # ---- pronunciation fixes (per user, applied before any engine) ----------
 

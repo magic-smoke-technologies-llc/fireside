@@ -11,7 +11,7 @@ import json
 import uuid
 
 from host.contracts import Refused
-from host.authors import author_key
+from host.authors import author_key, fields_for, render_pattern
 from host.db import (now, savepoint, release_savepoint,
                      rollback_to_savepoint)
 
@@ -269,7 +269,7 @@ def list_books(conn, user_id):
     """
     rows = conn.execute(
         "SELECT id,title,author,created_at,cover_ref,series_name,series_index,"
-        " read_at"
+        " read_at,publisher,published,title_edited"
         " FROM books WHERE user_id=? ORDER BY created_at DESC, id DESC", (user_id,)).fetchall()
     # SUM() comes back as Decimal from MySQL and an int from SQLite. A Decimal
     # in this dict reaches json.dumps and the shelf answers a connection reset
@@ -298,12 +298,26 @@ def list_books(conn, user_id):
         played[p["book_id"]] = {"chapter_index": p["chapter_index"],
                                 "offset_seconds": p["offset_seconds"],
                                 "updated_at": p["updated_at"]}
+    # How this account asked the shelf to name a book. '' means the plain
+    # title, which is also what any row from before the setting existed means.
+    try:
+        pr = conn.execute("SELECT name_pattern FROM user_prefs WHERE user_id=?",
+                          (user_id,)).fetchone()
+        pattern = ((pr["name_pattern"] if pr else "") or "").strip()
+    except Exception:          # a database from before the column existed
+        pattern = ""
     out = []
     for r in rows:
         n, done = counts.get(r["id"], (0, 0))
         author = r["author"] or ""
-        out.append({"id": r["id"], "title": r["title"],
-                    "author": author,
+        mine_series = mine.get(r["id"]) or []
+        name = r["title"]
+        if pattern and not (r["title_edited"] or 0):
+            name = render_pattern(
+                pattern, fields_for(dict(r), mine_series[0] if mine_series else None))
+        out.append({"id": r["id"], "title": r["title"], "name": name,
+                    "author": author, "publisher": r["publisher"] or "",
+                    "published": r["published"] or "",
                     # the comparison key, so a list groups "B. Arthur" and
                     # "B Arthur" as one author without touching the spelling
                     # the reader sees.
@@ -331,6 +345,10 @@ def get_book(conn, book_id):
             "author": r["author"] or "", "publisher": r["publisher"] or "",
             "published": r["published"] or "", "description": r["description"] or "",
             "user_edited": 1 if r["user_edited"] else 0,
+            "title_edited": 1 if r["title_edited"] else 0,
+            # the pattern reads these, so the single-book payload carries them
+            # too rather than looking up the same rows a second time.
+            "series": series_of(conn, book_id),
             # the ISBN column is where it lives now; an old row may still carry
             # one in its source metadata, so fall back to that.
             "isbn": (r["isbn"] or "") or (meta or {}).get("isbn", "")}
@@ -363,6 +381,10 @@ def set_user_details(conn, book_id, **fields):
     """
     cols = [k for k in _DETAIL_FIELDS if k in fields]
     sets = ["%s=?" % c for c in cols] + ["user_edited=1"]
+    if "title" in fields:
+        # A typed title outranks a naming pattern: the reader already said
+        # what this book is called.
+        sets.append("title_edited=1")
     conn.execute("UPDATE books SET %s WHERE id=?" % ",".join(sets),
                  tuple(fields[c] for c in cols) + (book_id,))
     conn.commit()

@@ -240,13 +240,27 @@ def reading_prefs(raw, base=None):
 
 
 def get_prefs(conn, uid):
-    r = conn.execute("SELECT default_connection_id,default_voice,reading,theme "
-                     "FROM user_prefs WHERE user_id=?", (uid,)).fetchone()
+    r = conn.execute("SELECT default_connection_id,default_voice,reading,theme,"
+                     "name_pattern FROM user_prefs WHERE user_id=?",
+                     (uid,)).fetchone()
     reading = _loads(r["reading"]) if r else {}
     return {"default_connection_id": (r["default_connection_id"] if r else "") or "",
             "default_voice": (r["default_voice"] if r else "") or "",
             "reading": reading_prefs(reading),
+            "name_pattern": (r["name_pattern"] if r else "") or "",
             "theme": theme_value(r["theme"] if r else "")}
+
+
+def get_name_pattern(conn, uid):
+    """Just the naming pattern: how the shelf names a book, or '' for titles."""
+    if not uid:
+        return ""
+    try:
+        r = conn.execute("SELECT name_pattern FROM user_prefs WHERE user_id=?",
+                         (uid,)).fetchone()
+    except Exception:          # a database from before the column existed
+        return ""
+    return ((r["name_pattern"] if r else "") or "").strip()
 
 
 def get_theme(conn, uid):
@@ -261,7 +275,8 @@ def get_theme(conn, uid):
     return theme_value(r["theme"] if r else "")
 
 
-def set_prefs(conn, uid, connection_id=None, voice=None, reading=None, theme=None):
+def set_prefs(conn, uid, connection_id=None, voice=None, reading=None, theme=None,
+              name_pattern=None):
     """None leaves a field alone; "" clears it."""
     cur = get_prefs(conn, uid)
     cid = cur["default_connection_id"] if connection_id is None else connection_id
@@ -274,10 +289,17 @@ def set_prefs(conn, uid, connection_id=None, voice=None, reading=None, theme=Non
     rd = (row["reading"] if row and row["reading"] else "") or ""
     if reading is not None:
         rd = json.dumps(reading_prefs(reading, cur["reading"]))
+    # carry the naming pattern too, for the same reason as pron and reading:
+    # INSERT OR REPLACE forgets every column the list leaves out.
+    prow = conn.execute("SELECT name_pattern FROM user_prefs WHERE user_id=?",
+                        (uid,)).fetchone()
+    pat = ((prow["name_pattern"] if prow and prow["name_pattern"] else "") or "")
+    if name_pattern is not None:
+        pat = " ".join(str(name_pattern).split())[:200]
     conn.execute(
         "INSERT OR REPLACE INTO user_prefs"
-        "(user_id,default_connection_id,default_voice,pron,reading,theme,updated_at) "
-        "VALUES(?,?,?,?,?,?,?)",
-        (uid, cid or "", v or "", bag, rd, th, now()))
+        "(user_id,default_connection_id,default_voice,pron,reading,theme,"
+        "name_pattern,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (uid, cid or "", v or "", bag, rd, th, pat, now()))
     conn.commit()
 
