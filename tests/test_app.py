@@ -111,6 +111,27 @@ class TestApp(unittest.TestCase):
             time.sleep(0.05)
         self.fail("job %s did not finish in %ss" % (jid, timeout))
 
+    def _get_full(self, path):
+        with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.port, path)) as r:
+            return r.status, dict(r.headers), r.read()
+
+    def test_a_saved_chapter_carries_the_shelf_name(self):
+        # The pattern is a view the reader set; a file they save is the place
+        # the view leaks, so the downloaded name has to come from the same
+        # renderer the shelf uses. Chris, 12-12.
+        _, imp = self._post("/import", {"user": "u1", "kind": "upload"})
+        bid = imp["book_id"]
+        _, r = self._post("/render", {"user": "u1", "book": bid,
+                                      "provider": "fake", "voice": "v"})
+        self._wait_job(r["job_id"])
+        self._post("/prefs", {"user": "u1", "name_pattern": "{title} by me"})
+        s, hdrs, body = self._get_full("/chapter?book=%s&idx=0" % bid)
+        self.assertEqual(s, 200)
+        cd = hdrs.get("Content-Disposition", "")
+        self.assertIn("inline;", cd)
+        self.assertIn("T by me - chapter 01.mp3", cd)
+        self.assertIn("filename*=UTF-8''", cd)
+
     def test_health(self):
         s, body = self._jget("/health")
         self.assertEqual(s, 200)

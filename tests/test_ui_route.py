@@ -72,7 +72,8 @@ class TestHistoryRouting(unittest.TestCase):
     def test_boot_owns_the_first_entry(self):
         page = html()
         boot = page.split("window.addEventListener('load'", 1)[1]
-        self.assertIn("history.replaceState({ route: '#/library' }", boot,
+        # The landing is My Shelf: what you were reading, not the collection.
+        self.assertIn("history.replaceState({ route: '#/shelf' }", boot,
                       "no first entry: the first Back leaves the site")
         self.assertIn("BOOTING = false", boot)
         # a deep link keeps its own place instead of being replaced by the library

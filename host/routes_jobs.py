@@ -5,7 +5,32 @@ moved here verbatim so no one file holds the whole server. They use the App's
 own state (self.conn, self.host, ...) and each other through self.
 """
 
+import re
+import urllib.parse
+
 from host import db, dividers, jobs, library, pron, reading
+
+
+def _safe_name(name):
+    """A filename, not a path: strip what a filesystem or a header refuses."""
+    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", name or "")
+    n = " ".join(n.split())
+    return n[:120].strip(" .")
+
+
+def _chapter_disposition(name, idx):
+    """The name a saved chapter carries.
+
+    `inline`, because the player still streams this bytes-by-bytes and must not
+    be forced into a save dialog; the filename rides along for the times a
+    reader does save or share it. filename* carries the real (possibly
+    non-ASCII) name; filename= is the ASCII fallback every client understands.
+    """
+    base = _safe_name(name) or "fireside"
+    fn = "%s - chapter %02d.mp3" % (base, int(idx) + 1)
+    ascii_fn = fn.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    return "inline; filename=\"%s\"; filename*=UTF-8''%s" % (
+        ascii_fn.replace('"', "'"), urllib.parse.quote(fn))
 
 
 class JobRoutes:
@@ -108,8 +133,15 @@ class JobRoutes:
     def chapter(self, q, body):
         idx = int(q["idx"])
         book_id = q["book"]
-        if not self._own_book(self._uid(q, body), book_id):
+        uid = self._uid(q, body)
+        if not self._own_book(uid, book_id):
             return 404, {"error": "no such book"}
+        # The bytes carry the name the reader sees. A saved chapter should land
+        # as "Anne McCaffrey - Dragonflight - chapter 01.mp3" and not as
+        # "chapter.mp3" or the raw stored title, which is the one thing a
+        # naming pattern must also reach. Chris, 12-12: "if they download, the file
+        # is named correctly".
+        disp = _chapter_disposition(library.shelf_name(self.conn, book_id, uid), idx)
         voice = q.get("voice") or ""
         provider = q.get("provider") or ""
         model = q.get("model") or ""
@@ -122,7 +154,7 @@ class JobRoutes:
                 return 409, {"error": "not rendered in that voice"}
             data = self.storage.get(r["audio_ref"])
             return 200, {"_raw": data, "_mime": "audio/mpeg", "bytes": len(data),
-                         "checksum": r["audio_ref"]}
+                         "checksum": r["audio_ref"], "_disposition": disp}
         rows = [r for r in library.chapters(self.conn, book_id) if r["idx"] == idx]
         if not rows:
             return 404, {"error": "no chapter"}
@@ -131,4 +163,4 @@ class JobRoutes:
             return 409, {"error": "not rendered"}
         data = self.storage.get(r["audio_ref"])
         return 200, {"_raw": data, "_mime": "audio/mpeg", "bytes": len(data),
-                     "checksum": r["audio_ref"]}
+                     "checksum": r["audio_ref"], "_disposition": disp}
