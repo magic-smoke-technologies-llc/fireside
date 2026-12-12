@@ -803,6 +803,22 @@
   .smeta{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
   .smeta .row{margin:4px 0}
   .smeta .desc{white-space:pre-wrap;margin-top:8px}
+  /* File tags are a line of words the book came with, and each one can be
+     taken off. They are buttons, not decoration, because the sentence above
+     them promises a removal that has to exist. */
+  .ftagrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .ftagrow[hidden]{display:none}
+  .ftag{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);
+    background:var(--raise);color:var(--soft);border-radius:999px;padding:4px 9px;
+    font:400 12px/1 var(--ui);cursor:pointer}
+  .ftag:hover{color:var(--text);border-color:var(--faint)}
+  .ftag b{font-weight:400;opacity:.55;font-size:13px}
+  /* A quiet divider inside one author's books, so a one-off does not read as
+     chapter N of the series above it. */
+  .loosehd{grid-column:1/-1;margin:14px 8px 2px;font:400 13px/1.2 var(--serif);
+    color:var(--faint);letter-spacing:.01em}
+  .loosehd:before{content:"";display:block;border-top:1px solid var(--line);
+    margin-bottom:10px;opacity:.6}
   /* ===== direction A · lamplight ==========================================
      The deck's direction A, built: one slim bar, two destinations, a library
      that is a list of rows rather than a grid of cards, and a player that
@@ -2019,6 +2035,7 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
       <button class="btn quiet" id="stagsave" type="button" data-t="Save tags">Save tags</button>
     </div>
     <p class="small" id="stagsnote" style="margin-top:6px"></p>
+    <div class="ftagrow" id="sfiletags" hidden></div>
     <label style="margin-top:14px" data-t="Cover">Cover</label>
     <div class="coverprev" id="scovprev"></div>
     <div class="setrow">
@@ -6079,6 +6096,16 @@ function seriesHead(g) {
   hd.append(name, n, ren, del);
   return hd;
 }
+// A one-off by an author who also writes series lands directly under that
+// author's last series, where it reads as one more book of it. The divider
+// says which books are on their own, and only appears when there is something
+// above it to be confused with.
+function looseHead() {
+  const hd = document.createElement('div');
+  hd.className = 'loosehd';
+  hd.textContent = T('Not in a series');
+  return hd;
+}
 // --- the shelf: one list, narrowed -----------------------------------------
 // A shelf of 1,828 books cannot be scrolled, so the screen is a list plus four
 // ways to cut it: a search, an order, chips that are facts about the books, and
@@ -6246,6 +6273,7 @@ function renderLibrary() {
       shelf.append(seriesHead(g));
       g.items.forEach(it => shelf.append(shelfCell(it.b)));
     });
+    if (loose.length && groups.length) shelf.append(looseHead());
     loose.forEach(b => shelf.append(shelfCell(b)));
   } else if (libState.sort === 'author') {
     // An author is a bucket, and inside it a series stays together: a shelf
@@ -6276,6 +6304,7 @@ function renderLibrary() {
         shelf.append(seriesHead(sg));
         sg.items.forEach(it => shelf.append(shelfCell(it.b)));
       });
+      if (loose.length && sgroups.length) shelf.append(looseHead());
       loose.forEach(b => shelf.append(shelfCell(b)));
     });
   } else {
@@ -7312,8 +7341,34 @@ function renderTagEditor() {
   const note = $('#stagsnote');
   note.hidden = !file.length;
   note.textContent = file.length
-    ? T('From the book file: {tags}. Removing one hides it for good.',
-        { tags: file.join(', ') }) : '';
+    ? T('From the book file. Tap a word to take it off for good.') : '';
+  // Each file tag is a button, because the sentence above it promises a
+  // removal. It goes through the same /tags door the typed field uses, so a
+  // removed word is remembered and a re-import cannot bring it back.
+  const row = $('#sfiletags');
+  if (!row) return;
+  row.innerHTML = '';
+  row.hidden = !file.length;
+  file.forEach(t => {
+    const chip = document.createElement('button');
+    chip.type = 'button'; chip.className = 'ftag';
+    chip.title = T('Remove “{tag}”', { tag: t });
+    const word = document.createElement('span');
+    word.textContent = t;
+    const x = document.createElement('b');
+    x.textContent = '\u00d7';
+    chip.append(word, x);
+    chip.onclick = async () => {
+      chip.disabled = true;
+      try {
+        const r = await jpost('/tags', { book: book.id, tag: t, op: 'remove' });
+        book.tags = (r.book || {}).tags || r.tags || [];
+        renderTagEditor();
+        await loadLibrary();
+      } catch (e) { chip.disabled = false; fail(e); }
+    };
+    row.append(chip);
+  });
 }
 async function saveTags() {
   if (!book) return;
