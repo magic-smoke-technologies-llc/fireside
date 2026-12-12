@@ -334,6 +334,34 @@ def list_books(conn, user_id):
     return out
 
 
+def shelf_name(conn, book_id, user_id=None):
+    """The name this one book shows on the shelf.
+
+    A naming pattern is a view over the fields the book already carries, not a
+    stored title, so anything that hands the name to the outside world (a file
+    the reader saves, say) has to ask here. Reading books.title directly would
+    skip the pattern, and the reader would get a file named something the
+    shelf never showed them.
+    """
+    r = conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+    if not r:
+        return ""
+    # The pattern belongs to the book's owner. A request that carries no user
+    # (an audio fetch on a host with auth off) still gets the owner's view.
+    user_id = user_id or r["user_id"]
+    try:
+        pr = conn.execute("SELECT name_pattern FROM user_prefs WHERE user_id=?",
+                          (user_id,)).fetchone()
+        pattern = ((pr["name_pattern"] if pr else "") or "").strip()
+    except Exception:          # a database from before the column existed
+        pattern = ""
+    mine = series_of(conn, book_id)
+    if pattern and not (r["title_edited"] or 0):
+        return render_pattern(
+            pattern, fields_for(dict(r), mine[0] if mine else None))
+    return r["title"] or ""
+
+
 def get_book(conn, book_id):
     r = conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
     if not r:

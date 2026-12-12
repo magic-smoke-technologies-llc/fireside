@@ -856,6 +856,15 @@
   .libhead{display:flex;align-items:baseline;gap:16px;margin:36px 0 0}
   #shelflabel{font:400 30px/1.2 var(--serif);color:var(--text);margin:0}
   .libhead .btn{margin-left:auto;padding:8px 16px;font-size:13.5px}
+  /* Two spaces over one collection. My Shelf is the landing: what you were
+     reading and what you just brought in, capped small. Library is the whole
+     collection with the tools that only make sense on all of it. Same data,
+     two sizes of one room. Chris, 12-12. */
+  .libhead{gap:10px}
+  .libhead #liballbtn{margin-left:auto}
+  .libhead #liballbtn + #addbtn{margin-left:0}
+  #liballbtn[hidden]{display:none}
+  body.shelfspace #libtools,body.shelfspace #libchips,body.shelfspace #libselbar{display:none}
   .libtools{margin-top:14px;gap:8px}
   .libtools input[type=search]{background:transparent;border-radius:10px;padding:9px 13px;
     font-size:14.5px;border-color:var(--line)}
@@ -1286,7 +1295,8 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
     <span id="ver">v__HOST_VERSION__</span>
   </div>
   <nav class="tabs" id="tabs" aria-label="Sections" data-t-aria="Sections">
-    <button data-v="lib" class="on" aria-current="page" data-t="Library">Library</button>
+    <button data-v="shelf" class="on" aria-current="page" data-t="My Shelf">My Shelf</button>
+    <button data-v="lib" data-t="Library">Library</button>
     <button data-v="set" data-t="Account">Account</button>
     <button data-v="plans" id="navplans" hidden data-t="Pricing">Pricing</button>
     <button data-v="adm" id="navadmin" hidden data-t="Admin">Admin</button>
@@ -1342,7 +1352,8 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
     </div>
     <div class="chips" id="libchips" role="group" aria-label="Filter the shelf" data-t-aria="Filter the shelf" hidden></div>
     <div class="libhead">
-      <h2 id="shelflabel" data-t="My library">My library</h2>
+      <h2 id="shelflabel" data-t="My shelf">My shelf</h2>
+      <button class="btn quiet" id="liballbtn" type="button" data-t="All of it →">All of it →</button>
       <button class="btn quiet" id="addbtn" type="button" data-t="＋ Add a book">＋ Add a book</button>
     </div>
     <div class="addpanel" id="addpanel" hidden>
@@ -2316,16 +2327,31 @@ function needUser() { if (!USER) { fail(T('set your name first (top right)')); t
 // hash and not in the path because the server already owns every real path
 // (`/library` answers with the library JSON, `/plans` with the price list), and
 // a hash never asks the server for anything.
-const ROUTE_OF = { lib: 'library', play: 'play', sand: 'voice', plans: 'plans', set: 'settings',
-  adm: 'admin' };
-const VIEW_OF = { library: 'lib', play: 'play', voice: 'sand', plans: 'plans', settings: 'set',
-  admin: 'adm' };
+const ROUTE_OF = { shelf: 'shelf', lib: 'library', play: 'play', sand: 'voice', plans: 'plans',
+  set: 'settings', adm: 'admin' };
+const VIEW_OF = { shelf: 'shelf', library: 'lib', play: 'play', voice: 'sand', plans: 'plans',
+  settings: 'set', admin: 'adm' };
+// My Shelf and Library are one collection at two sizes, so they share a
+// section and a set of elements. SPACE is which size is showing.
+let SPACE = 'shelf';
+const SHELF_MAX = 12;
+function applySpace() {
+  const onShelf = SPACE === 'shelf';
+  document.body.classList.toggle('shelfspace', onShelf);
+  const label = $('#shelflabel');
+  if (label && label.textContent) {
+    // the heading keeps its own empty-state hiding; only the words change
+    label.textContent = onShelf ? T('My shelf') : T('My library');
+  }
+  const all = $('#liballbtn'); if (all) all.hidden = !onShelf;
+}
 let ROUTE_LAST = '';          // the hash this page believes it is showing
 let APPLYING_ROUTE = false;   // a Back press is deciding the view; do not push
 let BOOTING = true;           // the first entry is written by boot, not by show()
 function currentView() {
   const on = document.querySelector('.view.on');
-  return on ? on.id.replace(/^v-/, '') : 'lib';
+  const v = on ? on.id.replace(/^v-/, '') : 'lib';
+  return v === 'lib' && SPACE === 'shelf' ? 'shelf' : v;
 }
 function currentSetTab() {
   const b = document.querySelector('#settabs button.on');
@@ -2360,7 +2386,7 @@ async function applyRoute() {
     if (!AUTH.user && parts[0] === 'plans' && !publicPricing()) {
       location.replace('/pricing'); return;
     }
-    const v = VIEW_OF[parts[0]] || 'lib';
+    const v = VIEW_OF[parts[0]] || (USER ? 'shelf' : 'lib');
     if (v === 'play' && parts[1]) {
       const id = parts.slice(1).join('/');
       if (!book || book.id !== id) await openBook(id, true); else show('play');
@@ -2380,7 +2406,11 @@ document.addEventListener('visibilitychange', () => {
 
 // --- views -----------------------------------------------------------------
 function show(v, mode) {
-  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+  // 'shelf' and 'lib' are one section at two sizes; every other name is a
+  // section of its own.
+  if (v === 'shelf' || v === 'lib') SPACE = v;
+  const sec = v === 'shelf' ? 'lib' : v;
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + sec));
   /* A bare list of buttons does not tell a screen reader which one is current,
      so the active tab carries aria-current as well as the `.on` class. */
   document.querySelectorAll('#tabs button').forEach(b => { const on = b.dataset.v === v;
@@ -2393,7 +2423,7 @@ function show(v, mode) {
     loadDanger(); setSetTab(localStorage.getItem(SETTAB_KEY), 'replace'); }
   if (v === 'plans') loadPlansPage();
   if (v === 'adm') { if (AUTH.admin) loadAdmin(); else show('lib'); }
-  if (v === 'lib') renderActiveJobs();
+  if (v === 'lib' || v === 'shelf') { applySpace(); renderActiveJobs(); renderLibrary(); }
   fsPageView(v);
 }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => show(b.dataset.v));
@@ -2401,7 +2431,7 @@ const brandhome = $('#brandhome'); if (brandhome) brandhome.onclick = () => {
   // On the public price list the wordmark is the way to the front door, not
   // back into a library this visitor does not have.
   if (!AUTH.user) { location.href = '/'; return; }
-  show('lib');
+  show(USER ? 'shelf' : 'lib');
 };
 
 // --- settings page tabs -----------------------------------------------------
@@ -6197,7 +6227,7 @@ function renderLibrary() {
     none.hidden = list.length > 0 || !books.length;
     none.textContent = list.length ? '' : T('Nothing matches that yet.');
   }
-  const page = list.slice(0, libShown);
+  const page = list.slice(0, SPACE === 'shelf' ? SHELF_MAX : libShown);
   // Old behaviour kept on purpose: an untouched shelf shows series together,
   // because a series is a real container the reader made. The moment a search,
   // a chip or an order is active, the shelf is a list and stays a list.
@@ -6253,7 +6283,9 @@ function renderLibrary() {
   }
   const more = $('#libmore');
   if (more) {
-    more.hidden = list.length <= libShown;
+    // On the shelf the rest of the collection is one button away, named; a
+    // second page of a landing page is not a landing page.
+    more.hidden = SPACE === 'shelf' || list.length <= libShown;
     more.textContent = T('Show more ({n} left)', { n: Math.max(0, list.length - libShown) });
   }
   renderSelBar();
@@ -6273,6 +6305,7 @@ async function loadLibrary() {
     $('#libempty').style.display = books.length ? 'none' : 'block';
     $('#legend').style.display = books.length ? 'flex' : 'none';
     libShown = LIB_PAGE;
+    applySpace();
     renderLibrary();
     renderResume();
     renderWelcome();
@@ -6285,6 +6318,7 @@ $('#libsort').addEventListener('change', () => {
   libState.sort = $('#libsort').value; libShown = LIB_PAGE; renderLibrary();
 });
 $('#libmore').addEventListener('click', () => { libShown += LIB_PAGE; renderLibrary(); });
+const liball = $('#liballbtn'); if (liball) liball.addEventListener('click', () => show('lib'));
 
 // Select mode: enter, mark, remove. The confirm names the count, because one
 // tap that can remove thirty books should say thirty out loud first.
@@ -8242,7 +8276,9 @@ window.addEventListener('load', async () => {
     if (/^#\//.test(location.hash || '')) {
       history.replaceState({ route: location.hash }, '', location.hash); ROUTE_LAST = location.hash;
     } else {
-      history.replaceState({ route: '#/library' }, '', '#/library'); ROUTE_LAST = '#/library';
+      // The landing is My Shelf, not the full library: most visits are "what
+      // was I reading", and the collection is one tap away. Chris, 12-12.
+      history.replaceState({ route: '#/shelf' }, '', '#/shelf'); ROUTE_LAST = '#/shelf';
     }
   } catch (_) {}
   BOOTING = false;
@@ -8264,8 +8300,9 @@ window.addEventListener('load', async () => {
       confirmCheckout(ref);
     }
   } catch (_) {}
-  // A link that names a place opens there, not on the library.
-  if (ROUTE_LAST !== '#/library') await applyRoute();
+  applySpace();
+  // A link that names a place opens there, not on the landing.
+  if (ROUTE_LAST !== '#/shelf') await applyRoute();
 });
 </script>
 </body>

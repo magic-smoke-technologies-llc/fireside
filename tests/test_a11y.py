@@ -364,7 +364,9 @@ class TestNamesAndLandmarks(unittest.TestCase):
     def test_the_current_tab_is_announced(self):
         # `.on` is a class a screen reader cannot see.
         html = _page()
-        assert re.search(r'<button data-v="lib" class="on" aria-current="page"', html)
+        # The landing is My Shelf; the full Library is the second tab.
+        assert re.search(r'<button data-v="shelf" class="on" aria-current="page"', html)
+        assert re.search(r'<button data-v="lib"[^>]*>Library</button>', html)
         assert "setAttribute('aria-current', 'page')" in html
 
 

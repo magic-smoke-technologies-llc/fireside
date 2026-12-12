@@ -1027,6 +1027,10 @@ def make_handler(app):
                     self.send_response(status)
                     body = raw
                 self.send_header("Content-Type", payload.get("_mime", "application/octet-stream"))
+                # A name the response carries for a file the reader saves.
+                # Absent on every other raw body, so nothing else changes.
+                if payload.get("_disposition"):
+                    self.send_header("Content-Disposition", payload["_disposition"])
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(len(body)))
                 if payload.get("_cache"):
