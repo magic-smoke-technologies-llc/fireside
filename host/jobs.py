@@ -91,6 +91,109 @@ def release_cancel(job_id):
         _CANCELS.pop(job_id, None)
 
 
+# ---- a renderer that stops moving is not a renderer ------------------------
+# A row that says 'running' while no thread here is driving it blocks its book
+# and reads as progress that never comes. Cat's book sat at 82 of 89 for ten
+# and a half hours on 2026-12-13 that way: the row was stale, the process was
+# healthy, and every later convert queued behind a worker that would never
+# finish. A live renderer now beats here at every request chunk; anything that
+# stops beating is either reaped (a dead thread) or restarted (a hung one, which
+# Python cannot interrupt). One 834k-character chapter is why the beat is per
+# chunk, not per chapter: that chapter alone can take an hour.
+_LIVE = {}                       # job id -> time.monotonic() of its last beat
+_LIVE_LOCK = threading.Lock()
+_WATCHER = None
+ORPHAN_SECONDS = int(os.environ.get("FIRESIDE_ORPHAN_SECONDS", "600") or 600)
+
+
+def _beat(job_id):
+    with _LIVE_LOCK:
+        _LIVE[job_id] = time.monotonic()
+
+
+def live_jobs():
+    with _LIVE_LOCK:
+        return set(_LIVE)
+
+
+def _live_mark(job_id):
+    _beat(job_id)
+
+
+def _live_clear(job_id):
+    with _LIVE_LOCK:
+        _LIVE.pop(job_id, None)
+
+
+def wedged_jobs(now=None):
+    """{job id: seconds quiet} for renderers in this process that stopped beating."""
+    t = time.monotonic() if now is None else now
+    with _LIVE_LOCK:
+        return {j: t - b for j, b in _LIVE.items() if t - b > ORPHAN_SECONDS}
+
+
+def _watch(interval=30):
+    while True:
+        time.sleep(interval)
+        hits = wedged_jobs()
+        if not hits:
+            continue
+        for jid, age in sorted(hits.items(), key=lambda kv: -kv[1]):
+            sys.stderr.write("fireside: render %s has not moved in %d s: "
+                             "dumping every thread and restarting\n" % (jid, age))
+        sys.stderr.flush()
+        try:
+            import faulthandler
+            faulthandler.dump_traceback()
+        except Exception:
+            pass
+        # A thread stuck in a blocking read cannot be cancelled, so the honest
+        # recovery is a clean process exit: the platform restarts the replica
+        # and the boot sweep marks the row stalled with its converted chapters
+        # kept, which is exactly what a manual restart did by hand.
+        os._exit(1)
+
+
+def start_watchdog():
+    """Start the beat watchdog once per process. The server calls it at boot."""
+    global _WATCHER
+    with _LIVE_LOCK:
+        if _WATCHER is not None:
+            return
+        _WATCHER = threading.Thread(target=_watch, name="fireside-render-watchdog",
+                                    daemon=True)
+    _WATCHER.start()
+
+
+def reap_orphans(conn, stale_seconds=None):
+    """Mark running rows this process is not driving as stalled.
+
+    Covers the quiet death: a worker whose thread ended (a connection that
+    raised inside the failure path, a killed thread) without writing a status.
+    A row whose heartbeat has stopped and that no live renderer owns cannot be
+    doing anything, so the reader gets "run the convert again to resume"
+    instead of a bar that never moves. The chapters already converted are kept.
+    """
+    window = ORPHAN_SECONDS if stale_seconds is None else int(stale_seconds)
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - window))
+    live = sorted(live_jobs())
+    msg = ("worker stopped; converted chapters are kept, run the convert again "
+           "to resume")
+    # A row a separate worker owns (the hosted render job) is not this
+    # process's to judge: its beat lives in another container, so only a
+    # request-owned row with a dead heartbeat is certainly dead here.
+    sql = ("UPDATE jobs SET status='stalled',error=?,updated_at=?"
+           " WHERE status='running' AND updated_at < ?"
+           " AND (worker IS NULL OR worker='' OR worker='request')")
+    params = [msg, now(), cutoff]
+    if live:
+        sql += " AND id NOT IN (%s)" % ",".join("?" * len(live))
+        params.extend(live)
+    cur = conn.execute(sql, tuple(params))
+    conn.commit()
+    return getattr(cur, "rowcount", 0) or 0
+
+
 class VoiceServerUnavailable(RuntimeError):
     """The speech server was not there when we knocked.
 
@@ -175,6 +278,23 @@ def set_worker(conn, job_id, worker):
     """Record who owns the run, so a boot can tell a dead thread from a live one."""
     conn.execute("UPDATE jobs SET worker=?,updated_at=? WHERE id=?",
                  (worker or "", now(), job_id))
+    conn.commit()
+
+
+def requeue_worker(conn, job_id):
+    """Hand a running row back to the queue, keeping everything it made.
+
+    The platform stops a Container Apps Job replica with SIGTERM when the
+    execution's timeout is up. A run that is simply killed leaves its row
+    'running' with nothing behind it, and no client ever moves again from
+    there: that is the ten-hour freeze Cat's book sat in on 2026-12-13. The
+    worker calls this before it exits, so the next execution resumes at the
+    first chapter that is not done. Only a row this worker still owns moves;
+    a row the reader cancelled in the meantime stays cancelled.
+    """
+    conn.execute("UPDATE jobs SET status='queued',worker='worker',updated_at=?"
+                 " WHERE id=? AND status='running' AND worker='worker'",
+                 (now(), job_id))
     conn.commit()
 
 
@@ -301,6 +421,11 @@ def render_chapter(conn, storage, speech, book_id, idx, voice="", model="", spee
             "(`key`,audio_ref,audio_bytes,duration_s,provider,voice,model,created_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
             (ckey, ref, len(audio.data), None, speech.id, voice, model, now()))
+        if job_id:
+            # the job row is the image of a live worker; a long chapter that
+            # beats only at its end is indistinguishable from a dead one.
+            conn.execute("UPDATE jobs SET updated_at=? WHERE id=?", (now(), job_id))
+            _beat(job_id)
         # commit per chunk: a chapter that fails on its last piece used to throw
         # away every chunk it had already spoken, so each retry re-synthesised
         # the whole chapter (and re-billed it, on a metered provider).
@@ -604,6 +729,7 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
             conn.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?",
                          (now(), job_id))
             conn.commit()
+            _live_mark(job_id)
             for i in todo:
                 if stop and stop():
                     cancelled = True
@@ -644,6 +770,7 @@ def _render_book(conn, storage, speech, user_id, book_id, voice="", model="",
             conn.execute("UPDATE jobs SET status='error',error=?,updated_at=? WHERE id=?",
                          ("%s: %s" % (type(e).__name__, e), now(), job_id))
         finally:
+            _live_clear(job_id)
             release_cancel(job_id)
         conn.commit()
     return job_id

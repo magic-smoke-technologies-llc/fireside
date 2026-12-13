@@ -32,7 +32,7 @@ import os
 import sys
 import time
 import urllib.parse
-from host import allowance, auth, connections, db, disambig, i18n, jobs, keepwarm, library, mailer, paymentapply, payments, ratelimit, settings
+from host import allowance, auth, connections, db, disambig, i18n, jobs, keepwarm, library, mailer, paymentapply, payments, ratelimit, renderpump, settings
 from host.host import Host
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from host.appsupport import (
@@ -103,6 +103,12 @@ class App(DisambigRoutes, StaticRoutes, LibraryRoutes, RenderRoutes, BillingRout
         # Hold the replica awake for as long as there is work to do.
         if self.hosted:
             keepwarm.start()
+            # A row a stopped worker handed back has no request left to start
+            # it again, and the reader should not have to click Convert twice.
+            renderpump.start()
+        # A render thread that stops beating is a render that will never finish;
+        # the watchdog dumps its stack and lets the platform restart the box.
+        jobs.start_watchdog()
 
     def _uid(self, q, body):
         """The signed-in user wins over any user id the client passed in."""

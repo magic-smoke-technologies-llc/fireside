@@ -42,6 +42,9 @@ class JobRoutes:
         """This user's recent conversions, newest first, so the client can show
         a queued or running one and let the reader cancel it after a reload."""
         uid = self._uid(q, body)
+        # Before the page reads the list: a row no worker is driving is closed
+        # here, so the reader sees "stopped" rather than a bar that never moves.
+        jobs.reap_orphans(self.conn)
         return 200, {"jobs": jobs.list_for(self.conn, uid, limit=20)}
 
     def cancel_job(self, q, body):
