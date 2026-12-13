@@ -84,6 +84,15 @@ def add_book(conn, storage, user_id, book, tags_from=None):
         # nothing there rather than issuing a RELEASE that answers 1305 AFTER
         # the book is already committed. That 1305 was live: every add_book on
         # the hosted MySQL raised on a book it had successfully written.
+        # My Shelf is picked, not filled. The first book an empty library gets
+        # lands on the shelf (it is the one you started with, and a first-run
+        # account should not open to nothing); every book after that arrives in
+        # the library only. Cat, 12-12: every import used to land on the shelf,
+        # so tagging a batch of books also filled the shelf with books she had
+        # never opened. Starting to listen puts a book on the shelf again
+        # (playback.claim), which is the "take the current one" half.
+        first_book = not conn.execute(
+            "SELECT 1 FROM books WHERE user_id=? LIMIT 1", (user_id,)).fetchone()
         for i, title, chars, nbytes, ref in staged:
             conn.execute(
                 "INSERT OR REPLACE INTO chapters"
@@ -93,10 +102,10 @@ def add_book(conn, storage, user_id, book, tags_from=None):
             # The author is metadata the reader already extracted. Writing it to
             # the column is what makes the shelf able to show it without parsing
             # source_json per row.
-            "INSERT INTO books(id,user_id,title,source_json,author,created_at)"
-            " VALUES(?,?,?,?,?,?)",
+            "INSERT INTO books(id,user_id,title,source_json,author,created_at,off_shelf)"
+            " VALUES(?,?,?,?,?,?,?)",
             (book_id, user_id, book.title, json.dumps(meta), meta.get("author", ""),
-             now()))
+             now(), 0 if first_book else 1))
     except Exception:
         rollback_to_savepoint(conn, save)
         raise
