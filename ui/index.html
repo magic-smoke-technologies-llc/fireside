@@ -1267,10 +1267,11 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
     <p data-t="One cookie keeps you signed in. If you allow it, Google Analytics counts page views so we can see which books get read. No advertising.">One cookie keeps you signed in. If you allow it, Google Analytics counts page views so we can see which books get read. No advertising.</p>
     <label class="copt"><input type="checkbox" id="consentnec" checked disabled>
       <span data-t="Strictly necessary (sign-in)">Strictly necessary (sign-in)</span></label>
-    <label class="copt"><input type="checkbox" id="consentga">
+    <label class="copt"><input type="checkbox" id="consentga" checked>
       <span data-t="Analytics (Google Analytics)">Analytics (Google Analytics)</span></label>
     <div class="cbtns">
-      <button class="btn quiet" id="consentsave" type="button" data-t="Save choices">Save choices</button>
+      <button class="btn quiet" id="consentreject" type="button" data-t="Reject non-essential">Reject non-essential</button>
+      <button class="btn quiet" id="consentsave" type="button" data-t="Accept">Accept</button>
       <button class="btn" id="consentall" type="button" data-t="Accept all">Accept all</button>
     </div>
   </div>
@@ -2754,7 +2755,7 @@ function gaAnswer(grant) {
   const box = $('#gaopt'); if (box) box.checked = GA_ON;
   const panel = $('#consent'); if (panel) panel.hidden = true;
   document.body.classList.remove('consent-open');
-  if (GA_ON) { gaLoad(); gaGrant(true); }
+  if (GA_ON) { gaGrant(true); gaLoad(); }
   else if (window.__fsGa) gaGrant(false);
 }
 
@@ -2770,9 +2771,10 @@ function gaAnswer(grant) {
 })();
 
 /* The first-visit banner. It is the same question as the settings box, asked
-   where a stranger will see it. "Accept all" ticks every optional row; "Save
-   choices" saves the rows as shown, which is why an unanswered analytics row is
-   a No rather than something the reader has to undo. */
+   where a stranger will see it. The boxes start checked (the standard shape):
+   "Accept all" grants every optional row, "Accept" takes the rows as shown, and
+   "Reject non-essential" clears them. Nothing is sent until a button is pressed,
+   so a checked box on its own is not consent. */
 (function wireConsent() {
   const panel = $('#consent'); if (!panel) return;
   const done = CONSENT_ASKED || GA_ON;
@@ -2780,10 +2782,11 @@ function gaAnswer(grant) {
   panel.hidden = false;
   document.body.classList.add('consent-open');
   const ga = $('#consentga');
-  if (ga) ga.checked = false;
-  const all = $('#consentall'), save = $('#consentsave');
+  if (ga) ga.checked = true;
+  const all = $('#consentall'), save = $('#consentsave'), reject = $('#consentreject');
   if (all) all.onclick = () => { if (ga) ga.checked = true; gaAnswer(true); };
   if (save) save.onclick = () => gaAnswer(!!(ga && ga.checked));
+  if (reject) reject.onclick = () => { if (ga) ga.checked = false; gaAnswer(false); };
 })();
 
 // --- settings: voice servers, kept on the server ---------------------------
