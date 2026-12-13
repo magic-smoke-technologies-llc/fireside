@@ -76,6 +76,9 @@ class TestShelfLooseAndTags(BrowserTest):
             body={"book": ser, "series": sid})
         self.assertEqual(status, 200, body)
 
+        # Every import after the first arrives off My Shelf now, so a test
+        # about the library's sort puts its books on explicitly.
+        self.put_on_shelf([ser, loose, alone])
         self.page.reload()
         self.wait_library(3)
         self.open_library()
@@ -109,6 +112,7 @@ class TestShelfLooseAndTags(BrowserTest):
         self.register("ui_offshelf")
         keep = self.add_text_book("keep1", "Stays On The Shelf")
         off = self.add_text_book("off1", "Comes Off The Shelf")
+        self.put_on_shelf([off])
         self.page.reload()
         self.wait_library(2)
         self.page.click("#tabs button[data-v='shelf']")
@@ -145,6 +149,40 @@ class TestShelfLooseAndTags(BrowserTest):
         wait_until(self.page, "() => document.querySelector('#shelflabel')"
                               ".textContent.trim() === 'My shelf'")
         self.assertEqual(len(self.shelf()), 2)
+        self.assert_no_page_errors()
+
+    def put_on_shelf(self, ids, on=True):
+        status, body = self.host.request(
+            "/books/shelf", cookies=cookie_jar(self.context), method="POST",
+            body={"books": ids, "on": on})
+        self.assertEqual(status, 200, "shelf pick did not land: %r" % (body,))
+
+    def test_a_picked_set_goes_on_the_shelf_from_the_library(self):
+        """Cat, 12-13: "I'd rather it take the current one, then let me pick
+        all the rest I want on there." The first import is on the shelf; the
+        second is not; Select in the library puts a picked set on it."""
+        self.register("ui_pickshelf")
+        first = self.add_text_book("first1", "The First One")
+        second = self.add_text_book("second1", "The Second One")
+        self.page.reload()
+        self.wait_library(1)
+        self.page.click("#liballbtn")
+        wait_until(self.page, "() => document.querySelector('#shelflabel')"
+                              ".textContent.trim() === 'My library'")
+        wait_until(self.page, "() => document.querySelectorAll('#shelf .bk').length === 2")
+        self.page.click("#libselbtn")
+        wait_visible(self.page, "#libselbar")
+        self.page.click("#libselall")
+        wait_until(self.page, "() => !document.querySelector('#libselon').disabled")
+        self.page.click("#libselon")
+        wait_until(self.page, "() => document.querySelector('#libselbar').hidden")
+        rows = {b["id"]: b for b in self.library_via_host()}
+        self.assertTrue(rows[first]["on_shelf"])
+        self.assertTrue(rows[second]["on_shelf"], "the picked book stayed off the shelf")
+        self.page.click("#tabs button[data-v='shelf']")
+        wait_until(self.page, "() => document.querySelector('#shelflabel')"
+                              ".textContent.trim() === 'My shelf'")
+        wait_until(self.page, "() => document.querySelectorAll('#shelf .bk').length === 2")
         self.assert_no_page_errors()
 
     def test_a_file_tag_can_be_taken_off(self):

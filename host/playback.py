@@ -73,6 +73,13 @@ def claim(conn, user_id, book_id, device_id):
                  "VALUES(?,?,?,?,0)", (user_id, device_id, book_id, now()))
     conn.execute("UPDATE devices SET stop=0,last_seen=? WHERE user_id=? AND device_id=? AND book_id=?",
                  (now(), user_id, device_id, book_id))
+    # Pressing play is the one moment a book proves it is the one you are in.
+    # New imports arrive off My Shelf (library.add_book), so this is what puts
+    # the current book there without asking. Taking a book off the shelf while
+    # it is playing puts it back on the next press of play; that is the same
+    # sentence, not a bug.
+    conn.execute("UPDATE books SET off_shelf=0 WHERE id=? AND user_id=?",
+                 (book_id, user_id))
     conn.commit()
     return {"owner": device_id, "stopped": prev if prev and prev != device_id else None}
 

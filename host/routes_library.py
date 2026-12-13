@@ -821,6 +821,40 @@ class LibraryRoutes:
         library.set_on_shelf(self.conn, book_id, on)
         return 200, {"ok": True, "on_shelf": library.on_shelf(self.conn, book_id)}
 
+    BULK_SHELF_MAX = 500
+
+    def books_shelf_set(self, q, body):
+        """Put a picked set on My Shelf or take it off, in one call.
+
+        The same flag as /book/shelf, once per book and nothing else: the
+        library, the series place and the voices stay. This is the picker the
+        shelf shipped without: an account that imported its whole library
+        arrives with every row on the shelf, and the only way off was one book
+        at a time through Book settings."""
+        uid = self._uid(q, body)
+        ids = []
+        for x in (body.get("books") or []):
+            x = str(x or "").strip()
+            if x and x not in ids:
+                ids.append(x)
+        if not ids:
+            return 400, {"error": "no books named"}
+        if len(ids) > self.BULK_SHELF_MAX:
+            return 413, {"error": "too many books in one call",
+                         "detail": "change at most %d at a time" % self.BULK_SHELF_MAX}
+        on = bool(body.get("on", True))
+        changed, kept = [], []
+        for book_id in ids:
+            b, err = self._owned_book(uid, book_id)
+            if err:
+                kept.append({"book": book_id, "title": "",
+                             "reason": err[1].get("error", "not yours")})
+                continue
+            library.set_on_shelf(self.conn, book_id, on)
+            changed.append({"book": book_id, "title": b.get("title", "")})
+        return 200, {"ok": True, "on": on, "changed": len(changed),
+                     "books": changed, "kept": kept}
+
     def series_list(self, q, body):
         return 200, {"series": library.list_series(self.conn, self._uid(q, body))}
 

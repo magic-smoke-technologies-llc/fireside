@@ -286,13 +286,43 @@ class TestSeriesRoutes(unittest.TestCase):
         by_id = {b["id"]: b for b in self._get("/library?user=u1")}
         self.assertEqual(len(by_id), 2)          # still in the library
         self.assertFalse(by_id[self.books[0]]["on_shelf"])
-        self.assertTrue(by_id[self.books[1]]["on_shelf"])
         self.assertEqual(by_id[self.books[0]]["series"][0]["name"], "Saga")
         back = self._post("/book/shelf", {"book": self.books[0], "on": True})
         self.assertTrue(back["on_shelf"])
 
-    def test_a_new_book_is_on_the_shelf(self):
-        self.assertTrue(all(b["on_shelf"] for b in self._get("/library?user=u1")))
+    def test_the_first_book_lands_on_the_shelf_and_the_rest_do_not(self):
+        """Cat, 12-12: "Will it just keep adding to my shelf as I take them off
+        the list? I'd rather it take the current one, then let me pick all the
+        rest." A first-run account opens on the one book it started with; every
+        import after that lands in the library only, and playing a book puts it
+        on the shelf (playback.claim)."""
+        by_id = {b["id"]: b for b in self._get("/library?user=u1")}
+        self.assertTrue(by_id[self.books[0]]["on_shelf"])
+        self.assertFalse(by_id[self.books[1]]["on_shelf"])
+
+    def test_a_picked_set_goes_on_and_off_the_shelf_in_one_call(self):
+        got = self._post("/books/shelf", {"books": self.books, "on": True})
+        self.assertEqual(got["changed"], 2)
+        by_id = {b["id"]: b for b in self._get("/library?user=u1")}
+        self.assertTrue(all(b["on_shelf"] for b in by_id.values()))
+        got = self._post("/books/shelf", {"books": [self.books[0]], "on": False})
+        self.assertEqual(got["changed"], 1)
+        by_id = {b["id"]: b for b in self._get("/library?user=u1")}
+        self.assertFalse(by_id[self.books[0]]["on_shelf"])
+        self.assertTrue(by_id[self.books[1]]["on_shelf"])
+        self.assertEqual(len(by_id), 2)          # nothing removed
+
+    def test_a_picked_set_naming_someone_elses_book_names_it_back(self):
+        got = self._post_raw("/books/shelf", {"books": [self.books[0]], "on": True,
+                                              "user": "u2"})
+        self.assertEqual(got["changed"], 0)
+        self.assertEqual(len(got["kept"]), 1)
+
+    def test_playing_a_book_puts_it_back_on_the_shelf(self):
+        self._post("/book/shelf", {"book": self.books[0], "on": False})
+        self._post("/claim", {"book": self.books[0], "device": "d1"})
+        by_id = {b["id"]: b for b in self._get("/library?user=u1")}
+        self.assertTrue(by_id[self.books[0]]["on_shelf"])
 
     def test_taking_someone_elses_book_off_the_shelf_is_a_404(self):
         with self.assertRaises(urllib.error.HTTPError) as e:

@@ -1363,6 +1363,8 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
     <div class="libselbar" id="libselbar" hidden role="group" aria-label="Book selection" data-t-aria="Book selection">
       <span class="libselcount" id="libselcount" role="status" aria-live="polite"></span>
       <button class="btn quiet" id="libselall" type="button" data-t="Select all shown">Select all shown</button>
+      <button class="btn quiet" id="libselon" type="button" data-t="Put on My Shelf">Put on My Shelf</button>
+      <button class="btn quiet" id="libseloff" type="button" data-t="Take off My Shelf">Take off My Shelf</button>
       <button class="btn" id="libseldel" type="button" data-t="Delete">Delete</button>
       <button class="btn quiet" id="libselcancel" type="button" data-t="Cancel">Cancel</button>
     </div>
@@ -6270,7 +6272,7 @@ function renderLibrary() {
   if (none) {
     none.hidden = list.length > 0 || !books.length;
     if (list.length) none.textContent = '';
-    else if (landing && books.length) none.textContent = T('Every book is off your shelf. Open one and put it back from Book settings, or take the whole library.');
+    else if (landing && books.length) none.textContent = T('Nothing on your shelf yet. Open any book and press play, or pick a set in your library with Select and put them on.');
     else none.textContent = T('Nothing matches that yet.');
   }
   const page = list.slice(0, landing ? SHELF_MAX : libShown);
@@ -6384,6 +6386,34 @@ $('#libselall').addEventListener('click', () => {
   libFiltered().forEach(b => LIB_SEL.add(b.id));
   renderLibrary();
 });
+// Picking is also how the shelf is built. Nothing here deletes a book: taking
+// a set off the shelf leaves every one of them in the library, in its series,
+// with its voices, which is the difference Delete does not get to blur.
+async function bulkShelf(on) {
+  if (!libPicking() || !LIB_SEL.size) return;
+  const ids = Array.from(LIB_SEL);
+  const n = ids.length;
+  $('#err').textContent = '';
+  busy(on ? T('Putting {n} on My Shelf…', { n: n }) : T('Taking {n} off My Shelf…', { n: n }));
+  let done = 0;
+  try {
+    for (let i = 0; i < ids.length; i += 200) {
+      const out = await jpost('/books/shelf', { books: ids.slice(i, i + 200), on: on, user: USER });
+      done += out.changed || 0;
+    }
+  } catch (err) {
+    LIB_SEL = null;
+    try { await loadLibrary(); } catch (_) {}
+    fail(err); return;
+  }
+  LIB_SEL = null;
+  await loadLibrary();
+  idle(on ? (done === 1 ? T('1 book put on My Shelf.') : T('{n} books put on My Shelf.', { n: done }))
+          : (done === 1 ? T('1 book taken off My Shelf. It is still in your library.')
+                        : T('{n} books taken off My Shelf. They are still in your library.', { n: done })));
+}
+if ($('#libselon')) $('#libselon').addEventListener('click', () => bulkShelf(true));
+if ($('#libseloff')) $('#libseloff').addEventListener('click', () => bulkShelf(false));
 $('#libseldel').addEventListener('click', async () => {
   if (!libPicking() || !LIB_SEL.size) return;
   const ids = Array.from(LIB_SEL);
