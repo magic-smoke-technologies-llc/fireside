@@ -17,6 +17,7 @@ name the processor that actually runs the payments.
 """
 
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -113,6 +114,19 @@ class TestNoIdShipsNoTag(AnalyticsCase):
 class TestIdFromTheEnvironment(AnalyticsCase):
     ga_id = "G-TEST12345"
 
+    def test_the_banner_asks_once_and_the_optional_row_starts_checked(self):
+        # The standard shape Chris asked for: the optional row arrives checked,
+        # "Accept" takes the rows as shown, and "Reject non-essential" clears it.
+        # The `checked` attribute is markup only; nothing loads until a press.
+        html = self.page()
+        self.assertIn('<div id="consent" role="dialog" aria-labelledby="consenttitle" hidden>', html)
+        row = html[html.index('id="consentga"'):]
+        self.assertTrue(re.search(r'id="consentga"[^>]*\bchecked', row[:120]),
+                        "the analytics row starts checked")
+        self.assertIn('id="consentall"', html)
+        self.assertIn('id="consentsave"', html)
+        self.assertIn('id="consentreject"', html)
+
     def test_the_render_carries_the_operators_id(self):
         html = self.page()
         self.assertIn('window.FS_GA = "G-TEST12345"', html)
@@ -166,14 +180,14 @@ class TestTheDocumentsNameTheRealProcessor(AnalyticsCase):
             self.assertNotIn(token, html)
         self.assertIn("Standard Contractual Clauses", html)
         self.assertIn("one month", html)
-        self.assertIn("off by default", html)
+        self.assertIn("off until you accept", html)
 
     def test_privacy_names_paddle_and_says_what_analytics_does(self):
         html = self.page("/privacy")
         self.assertIn("Paddle", html)
         self.assertNotIn("Creem", html)
         self.assertIn("Google Analytics", html)
-        self.assertIn("off by default", html)
+        self.assertIn("off until you accept", html)
         self.assertNotIn("cookieless", html)
 
 

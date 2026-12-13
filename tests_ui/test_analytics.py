@@ -17,7 +17,7 @@ pageviews to a live analytics property.
 
 import unittest
 
-from tests_ui.support import BrowserTest, wait_until, wait_visible
+from tests_ui.support import BrowserTest, wait_hidden, wait_until, wait_visible
 
 
 class TestNoId(BrowserTest):
@@ -96,6 +96,114 @@ class TestWithId(BrowserTest):
         wait_until(self.page, "() => window.dataLayer.some(a => a[0] === 'consent'"
                               " && a[1] === 'update'"
                               " && a[2].analytics_storage === 'granted')")
+
+
+class TestTheBanner(BrowserTest):
+    """The first-visit question.
+
+    The promise the banner makes is that nothing was sent before it was
+    answered, so every case here checks the tag request as well as the pixels.
+    A No has to stay a No across a reload, or the reader is asked until they
+    give in, which is not a consent question but a nag.
+    """
+
+    host_env = {"FIRESIDE_GA_ID": "G-TEST12345"}
+
+    def _block_google(self):
+        self.page.route("**://www.googletagmanager.com/**",
+                        lambda route: route.abort())
+
+    def _asked(self):
+        return [u for (_s, u) in self.refused if "googletagmanager" in u]
+
+    def test_a_first_visitor_is_asked_and_nothing_loads_before_the_answer(self):
+        self._block_google()
+        self.open_site()
+        self.wait_door_rendered()
+        wait_visible(self.page, "#consent")
+        self.assertTrue(self.page.is_checked("#consentnec"))
+        self.assertTrue(self.page.is_checked("#consentga"),
+                        "the standard banner arrives with the optional row checked")
+        self.assertFalse(self.page.evaluate("() => !!window.__fsGa"))
+        self.assertEqual(self._asked(), [])
+
+    def test_accept_all_grants_and_is_not_asked_again(self):
+        self._block_google()
+        self.open_site()
+        self.wait_door_rendered()
+        wait_visible(self.page, "#consent")
+        self.page.click("#consentall")
+        wait_hidden(self.page, "#consent")
+        wait_until(self.page, "() => window.dataLayer.some(a => a[0] === 'consent'"
+                              " && a[1] === 'update'"
+                              " && a[2].analytics_storage === 'granted')")
+        self.assertTrue(self.page.evaluate("() => !!window.__fsGa"))
+        self.page.reload()
+        self.wait_door_rendered()
+        self.assertTrue(self.page.evaluate(
+            "() => document.getElementById('consent').hidden"))
+        wait_until(self.page, "() => !!window.__fsGa")
+
+    def test_unchecking_the_row_and_accepting_is_a_no_and_stays_one(self):
+        self._block_google()
+        self.open_site()
+        self.wait_door_rendered()
+        wait_visible(self.page, "#consent")
+        self.page.uncheck("#consentga")
+        self.page.click("#consentsave")
+        wait_hidden(self.page, "#consent")
+        self.assertFalse(self.page.evaluate("() => !!window.__fsGa"))
+        self.assertEqual(self._asked(), [], "saving a No must send nothing to Google")
+        self.page.reload()
+        self.wait_door_rendered()
+        self.assertTrue(self.page.evaluate(
+            "() => document.getElementById('consent').hidden"),
+            "a No is an answer, not a retry prompt")
+        self.assertFalse(self.page.evaluate("() => !!window.__fsGa"))
+
+    def test_accepting_with_the_row_as_shown_is_a_yes(self):
+        self._block_google()
+        self.open_site()
+        self.wait_door_rendered()
+        wait_visible(self.page, "#consent")
+        self.page.click("#consentsave")
+        wait_hidden(self.page, "#consent")
+        wait_until(self.page, "() => window.dataLayer.some(a => a[0] === 'consent'"
+                              " && a[1] === 'update'"
+                              " && a[2].analytics_storage === 'granted')")
+        self.assertTrue(self.page.evaluate("() => !!window.__fsGa"))
+
+    def test_reject_clears_the_row_and_is_remembered(self):
+        self._block_google()
+        self.open_site()
+        self.wait_door_rendered()
+        wait_visible(self.page, "#consent")
+        self.page.click("#consentreject")
+        wait_hidden(self.page, "#consent")
+        self.assertFalse(self.page.evaluate("() => !!window.__fsGa"))
+        self.assertEqual(self._asked(), [], "a rejection must not inject the tag")
+        self.page.reload()
+        self.wait_door_rendered()
+        self.assertTrue(self.page.evaluate(
+            "() => document.getElementById('consent').hidden"),
+            "a rejection is an answer, not a retry prompt")
+        self.assertFalse(self.page.evaluate("() => !!window.__fsGa"))
+
+    def test_the_settings_box_shows_the_answer_and_can_change_it(self):
+        self._block_google()
+        self.register("consent_settings")
+        self.page.click("#consentall")
+        wait_hidden(self.page, "#consent")
+        self.page.evaluate("() => { show('set'); setSetTab('account', 'replace'); }")
+        wait_visible(self.page, "#gaoptwrap")
+        self.assertTrue(self.page.is_checked("#gaopt"),
+                        "the settings box agrees with the banner's answer")
+        self.page.uncheck("#gaopt")
+        wait_until(self.page, "() => window.dataLayer.some(a => a[0] === 'consent'"
+                              " && a[1] === 'update'"
+                              " && a[2].analytics_storage === 'denied')")
+        self.assertFalse(self.page.evaluate(
+            "() => localStorage.getItem('fs.analytics') === '1'"))
 
 
 if __name__ == "__main__":
