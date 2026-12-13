@@ -17,6 +17,7 @@ name the processor that actually runs the payments.
 """
 
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -112,6 +113,18 @@ class TestNoIdShipsNoTag(AnalyticsCase):
 
 class TestIdFromTheEnvironment(AnalyticsCase):
     ga_id = "G-TEST12345"
+
+    def test_the_banner_asks_once_and_the_optional_row_starts_off(self):
+        # The banner is the question; the settings box is the way back. An
+        # optional row that arrives ticked is not an answer, so the markup must
+        # not carry `checked` on it.
+        html = self.page()
+        self.assertIn('<div id="consent" role="dialog" aria-labelledby="consenttitle" hidden>', html)
+        row = html[html.index('id="consentga"'):]
+        self.assertFalse(re.search(r'id="consentga"[^>]*\bchecked', row[:120]),
+                         "the analytics row must start unticked")
+        self.assertIn('id="consentall"', html)
+        self.assertIn('id="consentsave"', html)
 
     def test_the_render_carries_the_operators_id(self):
         html = self.page()

@@ -31,6 +31,8 @@ SAME_ON_PURPOSE = {".epub", "ISBN", "fireside", "https://…", "Plan",
                    "{author} - [{series} {number}] - {title}",
                    # the three tier names, which are names and not sentences
                    "Reader", "Listener", "Studio",
+                   # the word Spanish itself uses for them
+                   "Cookies",
                    # an acronym a reader of either language already knows; the
                    # picker shows it after the language's own name
                    "{name} (RTL)"}

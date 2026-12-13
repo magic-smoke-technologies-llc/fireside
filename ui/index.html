@@ -509,6 +509,24 @@
   #ribbon .rprog i{display:block;height:100%;width:0;background:var(--flame);transition:width .3s}
   #ribbon .rbtn{background:none;border:1px solid var(--line);border-radius:999px;color:inherit;padding:4px 12px;cursor:pointer;font-size:12px}
   #toasts{position:fixed;right:16px;bottom:56px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:330px}
+  /* --- cookies: one question, answered once ------------------------------ */
+  #consent{position:fixed;left:12px;right:12px;bottom:12px;z-index:92;display:flex;justify-content:center}
+  #consent[hidden]{display:none}
+  .consentbox{max-width:640px;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 18px 50px #000a;padding:14px 16px;color:var(--text)}
+  .consentbox h2{margin:0 0 4px;font:600 15px/1.3 var(--ui)}
+  .consentbox p{margin:0 0 10px;color:var(--soft);font-size:13.5px}
+  .consentbox .copt{display:flex;gap:9px;align-items:flex-start;font-size:13.5px;margin:0 0 6px;cursor:pointer}
+  .consentbox .copt input{margin-top:3px;width:auto;flex:none}
+  .consentbox .cbtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:10px}
+  .consentbox .btn{padding:8px 16px;font-size:14px}
+  /* On a phone the bar sits over the bottom of the page, so the door starts at
+     the top and scrolls behind it instead of putting its button underneath. */
+  @media (max-width:720px){
+    body.consent-open .lock{place-items:start center;padding:16px 0 300px}
+    .consentbox{padding:12px 14px}
+    .consentbox p{font-size:13px;margin-bottom:8px}
+    .consentbox .btn{padding:8px 14px}
+  }
   /* --- a global transport: play, seek and volume from any tab ------------ */
   #transport{position:fixed;left:0;right:0;bottom:0;z-index:65;display:none;align-items:center;gap:10px;padding:8px 16px;background:var(--surface);border-top:1px solid var(--line)}
   #transport.on{display:flex}
@@ -1242,11 +1260,25 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
 </script>
 </head>
 <body class="locked">
+<a class="skip" href="#main" data-t="Skip to content">Skip to content</a>
+<div id="consent" role="dialog" aria-labelledby="consenttitle" hidden>
+  <div class="consentbox">
+    <h2 id="consenttitle" data-t="Cookies">Cookies</h2>
+    <p data-t="One cookie keeps you signed in. If you allow it, Google Analytics counts page views so we can see which books get read. No advertising.">One cookie keeps you signed in. If you allow it, Google Analytics counts page views so we can see which books get read. No advertising.</p>
+    <label class="copt"><input type="checkbox" id="consentnec" checked disabled>
+      <span data-t="Strictly necessary (sign-in)">Strictly necessary (sign-in)</span></label>
+    <label class="copt"><input type="checkbox" id="consentga">
+      <span data-t="Analytics (Google Analytics)">Analytics (Google Analytics)</span></label>
+    <div class="cbtns">
+      <button class="btn quiet" id="consentsave" type="button" data-t="Save choices">Save choices</button>
+      <button class="btn" id="consentall" type="button" data-t="Accept all">Accept all</button>
+    </div>
+  </div>
+</div>
 <div class="bootload" id="bootload" aria-hidden="true">
   <img src="/loader.svg" alt="" width="104" height="104">
   <span class="boottext" data-t="loading…">loading…</span>
 </div>
-<a class="skip" href="#main" data-t="Skip to content">Skip to content</a>
 <div class="lock" id="lock" hidden>
  <div class="thememount door" id="thememountdoor"></div>
  <div class="lockwrap">
@@ -2667,14 +2699,23 @@ function buildThemeControl(mount) {
 // --- analytics: nothing leaves the browser until the reader opts in -------
 // One rule here, and it is a legal one rather than a technical one: an
 // audience-measurement ping is still a ping. The tag is not injected, not even
-// in GA4's cookieless mode, until a reader ticks the box. Untick it and the
-// consent signal drops back to denied, so no cookie is used after that.
+// in GA4's cookieless mode, until a reader accepts. Turning it off again drops
+// the consent signal back to denied, so no cookie is used after that.
+//
+// Two places ask: a banner on the first visit, and the box in Account settings
+// for changing your mind later. Both write the same two keys, so whichever the
+// reader used, the other one agrees.
 //
 // The consent DEFAULT still sits in the HEAD, before this file can inject
 // gtag.js, so a tag can never load ahead of a denied default. A deployment
 // with no FIRESIDE_GA_ID ships no tag at all.
 let GA_ON = false;
 try { GA_ON = localStorage.getItem('fs.analytics') === '1'; } catch (_) {}
+// Whether the question has been answered at all, so a No is not re-asked. Kept
+// in memory too: a browser with storage blocked would otherwise see the banner
+// again on every reload of the same visit.
+let CONSENT_ASKED = false;
+try { CONSENT_ASKED = localStorage.getItem('fs.consent') === '1'; } catch (_) {}
 function gaId() {
   const id = String(window.FS_GA || '').trim();
   return /^G-[A-Z0-9]{4,}$/i.test(id) ? id : '';
@@ -2700,21 +2741,49 @@ function fsPageView(v) {
   gtag('event', 'page_view', {
     page_title: v, page_location: location.origin + location.pathname + '#/' + v });
 }
+/* One writer for both switches. `grant` is the answer; the banner and the
+   settings box differ only in what they put in front of the reader. */
+function gaAnswer(grant) {
+  GA_ON = !!grant;
+  CONSENT_ASKED = true;
+  try {
+    localStorage.setItem('fs.consent', '1');
+    if (GA_ON) localStorage.setItem('fs.analytics', '1');
+    else localStorage.removeItem('fs.analytics');
+  } catch (_) {}
+  const box = $('#gaopt'); if (box) box.checked = GA_ON;
+  const panel = $('#consent'); if (panel) panel.hidden = true;
+  document.body.classList.remove('consent-open');
+  if (GA_ON) { gaLoad(); gaGrant(true); }
+  else if (window.__fsGa) gaGrant(false);
+}
+
 (function wireAnalytics() {
   const box = $('#gaopt'), wrap = $('#gaoptwrap');
   if (!gaConfigured()) { if (wrap) wrap.hidden = true; return; }
   if (wrap) wrap.hidden = false;
   if (box) {
     box.checked = GA_ON;
-    box.onchange = () => {
-      GA_ON = !!box.checked;
-      try { GA_ON ? localStorage.setItem('fs.analytics', '1')
-                   : localStorage.removeItem('fs.analytics'); } catch (_) {}
-      if (GA_ON) { gaLoad(); gaGrant(true); }
-      else if (window.__fsGa) gaGrant(false);
-    };
+    box.onchange = () => gaAnswer(!!box.checked);
   }
   if (GA_ON) { gaLoad(); gaGrant(true); }
+})();
+
+/* The first-visit banner. It is the same question as the settings box, asked
+   where a stranger will see it. "Accept all" ticks every optional row; "Save
+   choices" saves the rows as shown, which is why an unanswered analytics row is
+   a No rather than something the reader has to undo. */
+(function wireConsent() {
+  const panel = $('#consent'); if (!panel) return;
+  const done = CONSENT_ASKED || GA_ON;
+  if (!gaConfigured() || done) { panel.hidden = true; return; }
+  panel.hidden = false;
+  document.body.classList.add('consent-open');
+  const ga = $('#consentga');
+  if (ga) ga.checked = false;
+  const all = $('#consentall'), save = $('#consentsave');
+  if (all) all.onclick = () => { if (ga) ga.checked = true; gaAnswer(true); };
+  if (save) save.onclick = () => gaAnswer(!!(ga && ga.checked));
 })();
 
 // --- settings: voice servers, kept on the server ---------------------------
