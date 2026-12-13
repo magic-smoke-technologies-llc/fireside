@@ -809,6 +809,18 @@ class LibraryRoutes:
         library.set_read(self.conn, book_id, bool(body.get("read", True)))
         return 200, {"ok": True, "read": library.is_read(self.conn, book_id)}
 
+    def book_shelf_set(self, q, body):
+        """On My Shelf or off it. A view of the book, not the book: the library,
+        the series place and the voices are untouched, which is the whole
+        difference between this and Delete."""
+        book_id = body.get("book", "")
+        b = library.get_book(self.conn, book_id)
+        if not b or b.get("user_id") != self._uid(q, body):
+            return 404, {"error": "no such book"}
+        on = bool(body.get("on", True))
+        library.set_on_shelf(self.conn, book_id, on)
+        return 200, {"ok": True, "on_shelf": library.on_shelf(self.conn, book_id)}
+
     def series_list(self, q, body):
         return 200, {"series": library.list_series(self.conn, self._uid(q, body))}
 

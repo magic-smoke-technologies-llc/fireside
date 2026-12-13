@@ -2055,6 +2055,11 @@ gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
     <div class="setrow" id="scopiesall" hidden>
       <button class="btn quiet" id="srmallbtn" type="button" data-t="Remove all voices">Remove all voices</button>
     </div>
+    <label style="margin-top:16px" data-t="My shelf">My shelf</label>
+    <div class="setrow">
+      <button class="btn quiet" id="sshelfbtn" type="button" data-t="Take off My Shelf">Take off My Shelf</button>
+    </div>
+    <p class="small" id="sshelfnote" style="margin-top:6px"></p>
     <label style="margin-top:16px" data-t="Delete">Delete</label>
     <div class="setrow">
       <button class="btn quiet" id="sdelbookbtn" type="button" data-t="Remove this book from my library">Remove this book from my library</button>
@@ -6243,22 +6248,35 @@ function renderRecent() {
   played.forEach(b => row.append(shelfCell(b, true)));
   wrap.hidden = false;
 }
+// My Shelf is a view of the library, not a second list: a book is on it until
+// you take it off, and taking it off touches nothing else. What you are in the
+// middle of comes first, then what you brought in most recently, flat: a
+// landing is scanned, and grouping there made a one-off look like the next
+// book in the series above it.
+function shelfList() {
+  const on = books.filter(b => b.on_shelf !== false);
+  const played = on.filter(b => b.last_played)
+    .sort((a, b) => b.last_played.localeCompare(a.last_played));
+  return played.concat(on.filter(b => !b.last_played));
+}
 function renderLibrary() {
   const shelf = $('#shelf'); if (!shelf) return;
   shelf.innerHTML = '';
   renderChips();
   renderRecent();
-  const list = libFiltered();
+  const landing = SPACE === 'shelf' && !libNarrowed();
+  const list = landing ? shelfList() : libFiltered();
   const none = $('#libnone');
   if (none) {
     none.hidden = list.length > 0 || !books.length;
-    none.textContent = list.length ? '' : T('Nothing matches that yet.');
+    if (list.length) none.textContent = '';
+    else if (landing && books.length) none.textContent = T('Every book is off your shelf. Open one and put it back from Book settings, or take the whole library.');
+    else none.textContent = T('Nothing matches that yet.');
   }
-  const page = list.slice(0, SPACE === 'shelf' ? SHELF_MAX : libShown);
-  // Old behaviour kept on purpose: an untouched shelf shows series together,
-  // because a series is a real container the reader made. The moment a search,
-  // a chip or an order is active, the shelf is a list and stays a list.
-  if (!libNarrowed()) {
+  const page = list.slice(0, landing ? SHELF_MAX : libShown);
+  if (landing) {
+    page.forEach(b => shelf.append(shelfCell(b)));
+  } else if (!libNarrowed()) {
     const groups = [], loose = [];
     page.forEach(b => {
       const s = (b.series || [])[0];
@@ -6594,7 +6612,8 @@ async function openBook(id, jumpPlay) {
              description: bk.description || '', publisher: bk.publisher || '',
              published: bk.published || '', chapters: prog.chapters || [],
              url: bk.url || '', source: bk.source || '',
-             tags: bk.tags || [], series: bk.series || [] };
+             tags: bk.tags || [], series: bk.series || [],
+             on_shelf: (meta.on_shelf !== false) };
     await syncBookAudio(id, prev, book.chapters);
     // Opening a book is the one place the page holds a fresh chapter listing,
     // so the shelf's count is corrected here whatever changed the audio: this
@@ -7515,6 +7534,13 @@ function renderSettings() {
     : '';
   renderSeries();
   renderTagEditor();
+  const sb = $('#sshelfbtn');
+  if (sb) sb.textContent = (book && book.on_shelf === false)
+    ? T('Put it back on My Shelf') : T('Take off My Shelf');
+  const sn = $('#sshelfnote');
+  if (sn) sn.textContent = (book && book.on_shelf === false)
+    ? T('Off the shelf. It is still in your library, with its series and its voices.')
+    : T('Off My Shelf keeps the book in your library, in its series, with its voices. Delete is the other button, and it removes the book.');
   $('#scovrmbtn').hidden = !(book && book.cover);
   $('#scovautobtn').hidden = !((book && book.isbn) || ($('#sisbn').value || '').trim());
   const meta = $('#smeta'); meta.innerHTML = '';
@@ -7651,6 +7677,18 @@ $('#srmallbtn').onclick = async () => {
   try { await jpost('/book/renditions/delete', { book: book.id, all: true });
     await settingsReload(T('Removed every voice.')); }
   catch (err) { fail(err); }
+};
+$('#sshelfbtn').onclick = async () => {
+  if (!book) return;
+  const put = book.on_shelf === false;   // off right now, so this puts it back
+  $('#err').textContent = ''; busy(put ? T('Putting it back on the shelf…') : T('Taking it off the shelf…'));
+  try {
+    const r = await jpost('/book/shelf', { book: book.id, on: put });
+    book.on_shelf = r && r.on_shelf !== undefined ? !!r.on_shelf : put;
+    const row = bookById(book.id); if (row) row.on_shelf = book.on_shelf;
+    renderSettings();
+    await loadLibrary();
+  } catch (err) { fail(err); }
 };
 $('#sdelbookbtn').onclick = async () => {
   if (!book) return;

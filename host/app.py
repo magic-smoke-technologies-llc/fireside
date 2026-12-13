@@ -352,6 +352,7 @@ POST_ROUTES = {
     "/cover": "put_cover", "/cover/auto": "cover_auto", "/cover/clear": "clear_cover",
     "/book/details": "fetch_details", "/book/meta": "book_meta_set",
     "/book/series": "book_series_set", "/book/read": "book_read_set",
+    "/book/shelf": "book_shelf_set",
     "/series": "series_save", "/series/move": "series_move",
     "/names/preview": "names_preview",
     "/authors/merge": "authors_merge", "/authors/apart": "authors_apart",

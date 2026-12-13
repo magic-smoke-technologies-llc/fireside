@@ -394,6 +394,11 @@ _ADDED_COLUMNS = [
     # this book was opted in to the model pass when it was imported; per book,
     # because that is where the reader ticked it and where the cost lands.
     ("books", "model_pass", "INT DEFAULT 0"),
+    # Off My Shelf without leaving the library: a book you took off the landing
+    # keeps its text, its series place and its voices. 0 (the default, and what
+    # every row from before this column means) is "on the shelf": new imports
+    # land there, which is the behaviour Cat already saw.
+    ("books", "off_shelf", "INT DEFAULT 0"),
     # how the player reads along: highlight, scroll, scroll mode. JSON, because
     # it is one small bag of preferences and not a thing anything else queries.
     ("user_prefs", "reading", "TEXT"),
