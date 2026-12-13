@@ -4,6 +4,7 @@ import contextlib
 import io
 import tempfile
 import threading
+import time
 import unittest
 
 from host.contracts import Audio, Book, Chapter, Quote, Report
@@ -353,3 +354,73 @@ class TestEstimateAndResume(unittest.TestCase):
                          "only the missing chapter synthesizes")
         rows = library.chapters(self.conn, self.bid)
         self.assertTrue(all(r["audio_ref"] for r in rows))
+
+
+class TestNoOneIsDrivingIt(unittest.TestCase):
+    """A row that says 'running' with no worker behind it is a frozen bar.
+
+    On 2026-12-13 Cat's book sat at 82 of 89 for ten and a half hours this way:
+    the hosted render job's replica was stopped at its timeout and nothing wrote
+    the row's status. These are the three ways it now gets closed.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="fireside-orphan-")
+        self.storage = LocalBackend(self.tmp + "/blobs")
+        self.conn = connect(":memory:")
+        library.create_user(self.conn, "u1")
+        self.bid = library.add_book(self.conn, self.storage, "u1", _book())
+
+    def _running(self, worker="request"):
+        jid = jobs.start_job(self.conn, "u1", self.bid, "fake", "v1", "",
+                             total=3, worker=worker)
+        self.conn.execute("UPDATE jobs SET updated_at='2000-01-01T00:00:00Z'"
+                          " WHERE id=?", (jid,))
+        self.conn.commit()
+        return jid
+
+    def test_reap_closes_a_request_row_no_worker_owns(self):
+        jid = self._running()
+        self.assertEqual(jobs.reap_orphans(self.conn, stale_seconds=60), 1)
+        j = jobs.job(self.conn, jid)
+        self.assertEqual(j["status"], "stalled")
+        self.assertIn("run the convert again", j["error"])
+
+    def test_reap_spares_a_row_this_process_is_driving(self):
+        jid = self._running()
+        jobs._live_mark(jid)
+        try:
+            self.assertEqual(jobs.reap_orphans(self.conn, stale_seconds=60), 0)
+            self.assertEqual(jobs.job(self.conn, jid)["status"], "running")
+        finally:
+            jobs._live_clear(jid)
+
+    def test_reap_leaves_the_hosted_workers_row_alone(self):
+        # its heartbeat lives in another container; this process cannot judge it
+        jid = self._running(worker="worker")
+        self.assertEqual(jobs.reap_orphans(self.conn, stale_seconds=60), 0)
+        self.assertEqual(jobs.job(self.conn, jid)["status"], "running")
+
+    def test_a_stopped_worker_hands_its_row_back_to_the_queue(self):
+        jid = self._running(worker="worker")
+        jobs.requeue_worker(self.conn, jid)
+        j = jobs.job(self.conn, jid)
+        self.assertEqual(j["status"], "queued")
+        self.assertEqual(j["worker"], "worker")
+
+    def test_a_cancelled_row_is_not_requeued(self):
+        jid = self._running(worker="worker")
+        self.conn.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (jid,))
+        self.conn.commit()
+        jobs.requeue_worker(self.conn, jid)
+        self.assertEqual(jobs.job(self.conn, jid)["status"], "cancelled")
+
+    def test_a_wedged_render_is_named_by_its_silence(self):
+        jid = "wedged"
+        jobs._live_mark(jid)
+        try:
+            hits = jobs.wedged_jobs(now=time.monotonic() + jobs.ORPHAN_SECONDS + 5)
+            self.assertIn(jid, hits)
+            self.assertGreater(hits[jid], jobs.ORPHAN_SECONDS)
+        finally:
+            jobs._live_clear(jid)

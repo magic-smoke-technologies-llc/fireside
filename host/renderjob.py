@@ -20,11 +20,58 @@ made. What the worker must not do is invent any of it.
 import argparse
 import json
 import os
+import signal
 import sys
 
 from host import accounting, auth, connections, credentials, db, jobs, notices, pron
 from host.host import Host
 from host.db import now
+
+
+def _hand_back(conn, job_id, echo=print):
+    """Put a stopped run back in the queue before this process exits."""
+    try:
+        jobs.requeue_worker(conn, job_id)
+        echo("renderjob: %s stopped by the platform; back in the queue" % job_id)
+        return True
+    except Exception as e:
+        echo("renderjob: %s could not hand back: %s" % (job_id, e))
+        return False
+
+
+def _catch_stop(conn, job_id, echo=print):
+    """Hand the row back when the platform stops this container.
+
+    A Container Apps Job replica gets SIGTERM when its execution timeout is
+    reached. Nothing used to write a status then, so the row stayed 'running'
+    with no worker behind it and the reader watched a bar that could never
+    move. The chapters already made are kept, so the next execution resumes at
+    the first one that is not done.
+
+    The hand-back opens its own connection: the signal can land in the middle
+    of a query on the render's connection, and a protocol half-read there would
+    turn a clean exit into a failed one.
+    """
+    def handler(signum, frame):
+        c = None
+        try:
+            c = db.connect(None)
+            _hand_back(c, job_id, echo)
+        except Exception as e:
+            echo("renderjob: %s could not hand back: %s" % (job_id, e))
+        finally:
+            try:
+                if c is not None:
+                    c.close()
+            except Exception:
+                pass
+            os._exit(0)
+    try:
+        signal.signal(signal.SIGTERM, handler)
+        signal.signal(signal.SIGINT, handler)
+    except ValueError:
+        # not the main thread (a test, an embedder): signals are not ours to set
+        pass
 
 
 def _rules(conn, user, book_id):
@@ -164,6 +211,7 @@ def _run_with(conn, host, job_id, echo=print):
             want = set(only)
             todo = [i for i in todo if i in want]
         rules = _rules(conn, user, book_id)
+        _catch_stop(conn, job_id, echo)
 
         def cancelled():
             return jobs.status_of(conn, job_id) == "cancelled"

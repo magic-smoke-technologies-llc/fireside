@@ -32,6 +32,8 @@ class RenderRoutes:
         # render and the audio lands in the book, so the two must be one person.
         if not self._own_book(user, book_id):
             return 404, {"error": "no such book"}
+        # A row whose worker died should not make this book look busy for good.
+        jobs.reap_orphans(self.conn)
         cred = None
         if cid:
             c = connections.get(self.conn, cid)
