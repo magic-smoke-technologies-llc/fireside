@@ -101,6 +101,52 @@ class TestShelfLooseAndTags(BrowserTest):
                          "an author with no series got a divider saying so: %r" % (seen,))
         self.assert_no_page_errors()
 
+    def test_taking_a_book_off_the_shelf_leaves_it_in_the_library(self):
+        """Cat, 12-12: the only way off the landing was Delete, and Delete took
+        the book out of her series. Off the shelf has to be a view flag: the
+        landing loses the row, the library keeps it, and Book settings can put
+        it back."""
+        self.register("ui_offshelf")
+        keep = self.add_text_book("keep1", "Stays On The Shelf")
+        off = self.add_text_book("off1", "Comes Off The Shelf")
+        self.page.reload()
+        self.wait_library(2)
+        self.page.click("#tabs button[data-v='shelf']")
+        wait_until(self.page, "() => document.querySelector('#shelflabel')"
+                              ".textContent.trim() === 'My shelf'")
+        self.assertEqual(len(self.shelf()), 2)
+
+        self.open_settings(off)
+        wait_visible(self.page, "#sshelfbtn")
+        self.assertEqual(self.page.text_content("#sshelfbtn").strip(),
+                         "Take off My Shelf")
+        self.page.click("#sshelfbtn")
+        wait_until(self.page, "() => document.querySelectorAll('#shelf .bk').length === 1")
+        rows = {b["id"]: b for b in self.library_via_host()}
+        keep_name = rows[keep]["name"]
+        titles = [r["title"] for r in self.shelf()]
+        self.assertEqual(titles, [keep_name], "the wrong book left the landing")
+        self.assertEqual(self.page.text_content("#sshelfbtn").strip(),
+                         "Put it back on My Shelf")
+
+        # the library still holds both, and the row is the same row
+        self.assertEqual(len(self.library_via_host()), 2)
+        self.page.evaluate("() => { document.querySelector('#settingsdlg').hidden = true; }")
+        self.page.click("#liballbtn")
+        wait_until(self.page, "() => document.querySelector('#shelflabel')"
+                              ".textContent.trim() === 'My library'")
+        wait_until(self.page, "() => document.querySelectorAll('#shelf .bk').length === 2")
+
+        self.open_settings(off)
+        self.page.click("#sshelfbtn")
+        wait_until(self.page, "() => document.querySelectorAll('#shelf .bk').length === 2")
+        self.page.evaluate("() => { document.querySelector('#settingsdlg').hidden = true; }")
+        self.page.click("#tabs button[data-v='shelf']")
+        wait_until(self.page, "() => document.querySelector('#shelflabel')"
+                              ".textContent.trim() === 'My shelf'")
+        self.assertEqual(len(self.shelf()), 2)
+        self.assert_no_page_errors()
+
     def test_a_file_tag_can_be_taken_off(self):
         self.register("ui_ftags")
         book_id = self.add_text_book("tagged", "A Tagged Book")

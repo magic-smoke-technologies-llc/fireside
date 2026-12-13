@@ -275,6 +275,31 @@ class TestSeriesRoutes(unittest.TestCase):
         shelf = self._get("/library?user=u1")
         self.assertIn("author_key", shelf[0])
 
+    def test_taking_a_book_off_the_shelf_keeps_the_library_whole(self):
+        """Cat, 12-12: the only way off My Shelf was Delete, and it took the
+        book out of her series. Off the shelf is a view flag: the row, its
+        series place and its position all survive."""
+        sid = self._post("/series", {"op": "create", "name": "Saga"})["series"][0]["id"]
+        self._post("/book/series", {"book": self.books[0], "series": sid})
+        got = self._post("/book/shelf", {"book": self.books[0], "on": False})
+        self.assertFalse(got["on_shelf"])
+        by_id = {b["id"]: b for b in self._get("/library?user=u1")}
+        self.assertEqual(len(by_id), 2)          # still in the library
+        self.assertFalse(by_id[self.books[0]]["on_shelf"])
+        self.assertTrue(by_id[self.books[1]]["on_shelf"])
+        self.assertEqual(by_id[self.books[0]]["series"][0]["name"], "Saga")
+        back = self._post("/book/shelf", {"book": self.books[0], "on": True})
+        self.assertTrue(back["on_shelf"])
+
+    def test_a_new_book_is_on_the_shelf(self):
+        self.assertTrue(all(b["on_shelf"] for b in self._get("/library?user=u1")))
+
+    def test_taking_someone_elses_book_off_the_shelf_is_a_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self._post_raw("/book/shelf", {"book": self.books[0], "on": False,
+                                           "user": "u2"})
+        self.assertEqual(e.exception.code, 404)
+
     def test_marking_someone_elses_book_read_is_a_404(self):
         req = urllib.request.Request(
             "http://127.0.0.1:%d/book/read" % self.port,

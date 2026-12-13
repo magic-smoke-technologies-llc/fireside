@@ -269,7 +269,7 @@ def list_books(conn, user_id):
     """
     rows = conn.execute(
         "SELECT id,title,author,created_at,cover_ref,series_name,series_index,"
-        " read_at,publisher,published,title_edited"
+        " read_at,publisher,published,title_edited,off_shelf"
         " FROM books WHERE user_id=? ORDER BY created_at DESC, id DESC", (user_id,)).fetchall()
     # SUM() comes back as Decimal from MySQL and an int from SQLite. A Decimal
     # in this dict reaches json.dumps and the shelf answers a connection reset
@@ -329,6 +329,11 @@ def list_books(conn, user_id):
                     "series": [dict(s, count=series_count.get(s["id"], 1))
                                for s in mine.get(r["id"], [])],
                     "tags": tagmap.get(r["id"], []),
+                    # My Shelf is a flag on the book, not a second table: a
+                    # book taken off the landing is still on the shelf (the
+                    # library) and keeps its series and voices. Missing column
+                    # on an old row reads as on, same as the DEFAULT.
+                    "on_shelf": not (int(r["off_shelf"] or 0) if "off_shelf" in r.keys() else 0),
                     "last_played": (played.get(r["id"]) or {}).get("updated_at", ""),
                     "position": played.get(r["id"])})
     return out
@@ -879,6 +884,22 @@ def set_read(conn, book_id, read=True):
     conn.execute("UPDATE books SET read_at=? WHERE id=?",
                  (now() if read else "", book_id))
     conn.commit()
+
+
+def set_on_shelf(conn, book_id, on=True):
+    """Put a book on My Shelf or take it off. Nothing else moves: off the
+    landing is not off the library, so the text, the series place and the
+    voices stay exactly where they were. Delete is the other button, and it is
+    a different sentence."""
+    conn.execute("UPDATE books SET off_shelf=? WHERE id=?", (0 if on else 1, book_id))
+    conn.commit()
+
+
+def on_shelf(conn, book_id):
+    r = conn.execute("SELECT off_shelf FROM books WHERE id=?", (book_id,)).fetchone()
+    if not r:
+        return None
+    return not int(r["off_shelf"] or 0)
 
 
 def is_read(conn, book_id):
