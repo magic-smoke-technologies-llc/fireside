@@ -7305,10 +7305,13 @@ async function refreshChaptersDuringJob(id) {
   try {
     const prog = await api('/progress?user=' + encodeURIComponent(USER)
       + '&book=' + encodeURIComponent(id));
+    if (!prog || !prog.chapters) return;
+    // The shelf count comes from this same answer, so a page whose book is not
+    // the one being voiced still stops printing the count it had at boot.
+    syncShelfCounts(id, prog.chapters);
     if (!book || book.id !== id) return;
-    book.chapters = prog.chapters || book.chapters;
-    if (player && player.id === id) player.chapters = book.chapters;
-    syncShelfCounts(id, book.chapters);
+    book.chapters = prog.chapters;
+    if (player && player.id === id) player.chapters = prog.chapters;
     refreshStates();
     renderPlay();
   } catch (_) { /* a refresh is never worth breaking the run for */ }
@@ -7367,6 +7370,23 @@ async function resumeJob(j) {
   }
   renderActiveJobs();
 }
+// A conversion is not this page's to watch only while it started it. A reload
+// mid-run leaves the chapter list behind, and the shelf counts are read once at
+// boot, so a page reloaded while a job is voicing can read "0 of 49" beside a
+// volume page that already shows every chapter. One light poll while a run is
+// live keeps the count honest; it reads the book only when the counter moves.
+let JOBPOLL = null, JOBCUR = {}, JOBSHELF = {};
+function pollJobs(ms) { clearTimeout(JOBPOLL); JOBPOLL = setTimeout(renderActiveJobs, ms); }
+// /jobs drops a run the moment it finishes, so the last count has to be read
+// from the book itself: the final chapter lands between two polls, and without
+// this the shelf keeps the number from the poll before it.
+async function settleJobs() {
+  const ids = Object.keys(JOBSHELF);
+  if (!ids.length) return;
+  JOBSHELF = {};
+  for (const id of ids) await refreshChaptersDuringJob(id);
+}
+
 async function renderActiveJobs() {
   const box = $('#convjobs'); if (!box) return;
   if (!USER) { box.hidden = true; return; }
@@ -7375,7 +7395,8 @@ async function renderActiveJobs() {
   catch (_) { box.hidden = true; return; }
   const active = js.filter(j => j.status === 'queued' || j.status === 'running'
     || j.status === 'stalled');
-  if (!active.length) { box.hidden = true; box.innerHTML = ''; return; }
+  if (!active.length) { box.hidden = true; box.innerHTML = '';
+    await settleJobs(); return; }
   box.innerHTML = '';
   active.slice(0, 5).forEach(j => {
     const row = document.createElement('div'); row.className = 'convrow';
@@ -7410,6 +7431,22 @@ async function renderActiveJobs() {
     row.append(what, acts); box.append(row);
   });
   box.hidden = false;
+  // Keep following a run this page did not start. runConvert repaints while it
+  // owns the job, so this stays out of its way.
+  if (!RENDERJOB) {
+    let moved = false;
+    for (const j of active) {
+      if (!j.book_id) continue;
+      JOBSHELF[j.book_id] = 1;
+      const mark = (j.current || 0) + '/' + j.status;
+      if (JOBCUR[j.id] !== mark) { JOBCUR[j.id] = mark; moved = true; }
+    }
+    if (moved) {
+      for (const id of new Set(active.map(j => j.book_id).filter(Boolean)))
+        await refreshChaptersDuringJob(id);
+    }
+    pollJobs(12000);
+  }
 }
 
 $('#convertbtn').onclick = openConvert;
