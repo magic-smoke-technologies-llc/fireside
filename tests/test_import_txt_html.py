@@ -154,6 +154,41 @@ class TestTxtChapters(unittest.TestCase):
         self.assertEqual(a["identity"], b["identity"])
         self.assertTrue(a["identity"].startswith("txt:sha:"))
 
+    def test_a_contents_list_at_the_top_does_not_double_the_chapters(self):
+        # The shape Cat hit on 01-01 with a text file pulled off AO3: the work
+        # opens with its own chapter list, so every title stands twice and the
+        # first copy has nothing under it. Read literally that is the book
+        # twice, which is how the shelf showed double chapters.
+        toc = "Chapter 1: The Fall\nChapter 2: The Rescue\n"
+        body = ("Chapter 1: The Fall\n\nDown he went.\n\n"
+                "Chapter 2: The Rescue\n\nBack up he came.\n")
+        parsed = txt_import.extract((toc + "\n" + body).encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1: The Fall", "Chapter 2: The Rescue"])
+        self.assertEqual([c["words"] for c in parsed["chapters"]], [3, 4])
+
+    def test_a_heading_broken_over_two_lines_is_one_chapter(self):
+        parsed = txt_import.extract(
+            b"Chapter 2\n\nChapter 2: Cold Water\n\nHe swam.\n", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 2: Cold Water"])
+        self.assertEqual(parsed["chapters"][0]["blocks"][0]["text"], "He swam.")
+
+    def test_an_empty_heading_that_is_not_repeated_is_kept(self):
+        # A part divider is a heading with no prose of its own and no repeat:
+        # it is structure the reader shows, so it stays.
+        parsed = txt_import.extract(
+            b"Part One\n\nChapter 1\n\nThe story.\n", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Part One", "Chapter 1"])
+
+    def test_two_chapters_that_share_a_title_and_both_have_words_both_stay(self):
+        parsed = txt_import.extract(
+            b"Chapter 1\n\nFirst pass.\n\nChapter 1\n\nSecond pass.\n", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Chapter 1"])
+        self.assertEqual(len(parsed["chapters"]), 2)
+
     def test_an_empty_file_is_refused_not_imported(self):
         with self.assertRaises(textdecode.NotText):
             txt_import.extract(b"   \n\n  \n", "empty.txt")
