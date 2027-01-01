@@ -95,33 +95,70 @@ def _key(title: str) -> str:
 
 
 _SECTION = re.compile(r"(?i)^(?:chapter|part|book)\b")
+# A rule a person drew across the page: dashes, equals, stars, underscores.
+# Only punctuation, so it cannot swallow a sentence that happens to be short.
+_RULE = re.compile(r"^[^\w]{3,}$")
+# A line long enough to be prose is not a stamp repeated on every chapter.
+FIXTURE_MAX = 120
+
+
+def _fixtures(out):
+    """Lines that stand in more than one chapter: a stamp, not writing.
+
+    Cat's AO3 dump repeats the work's own title between each chapter heading
+    (`Chapter 1`, a rule, the work title, `Chapter 1` again, then the prose),
+    so the copy that has no prose in it still holds two blocks and is not
+    empty in the literal sense. Whether a line recurs is something the file
+    itself can be asked, which is sturdier than guessing at its shape.
+    """
+    seen = {}
+    for ch in out:
+        for text in {_key(b.get("text")) for b in ch["blocks"]}:
+            if text:
+                seen[text] = seen.get(text, 0) + 1
+    return {t for t, n in seen.items() if n > 1 and len(t) <= FIXTURE_MAX}
+
+
+def _has_words(ch, fixtures) -> bool:
+    """Is there anything in this chapter a narrator would read out?"""
+    for b in ch["blocks"]:
+        t = (b.get("text") or "").strip()
+        if not t or _RULE.match(t) or _key(t) in fixtures:
+            continue
+        return True
+    return False
 
 
 def without_contents(out):
-    """Drop a heading that has nothing under it because the file repeats it.
+    """Drop a hollow copy of a chapter the file carries twice.
 
     A text dump can open with its own chapter list: the titles stand together
     at the top, then the work starts and every title appears again over its own
     prose. Read literally that is the book twice, the first copy blank, and the
-    shelf shows double chapters. Same shape one line at a time: a heading
-    broken over two lines ("Chapter 2", then "Chapter 2: Cold Water") leaves
-    the first one with nothing under it.
+    shelf shows every chapter two times over. Same shape one line at a time: a
+    heading broken over two lines ("Chapter 2", then "Chapter 2: Cold Water")
+    leaves the first one with nothing under it. Same shape once per chapter:
+    the heading, a rule, and the work's title standing alone before the heading
+    is written again over the prose.
 
-    Only an empty chapter is ever dropped, and only when a chapter that does
-    have words carries the same title, or a longer one that begins with it.
-    Nothing a person wrote leaves the file: the words are never touched, and a
-    heading with no words after it is not something the player could read.
+    A chapter is dropped only when it holds no words at all - every block is a
+    rule or a line the file repeats - and a chapter that does have words
+    carries the same title, or a longer one that begins with it. Nothing a
+    person wrote leaves the file: the words of the book are never touched, and
+    what goes is a copy of a heading with nothing under it.
     """
+    fixtures = _fixtures(out)
     keep = []
     for i, ch in enumerate(out):
         title = ch["title"]
-        if not ch["blocks"] and title:
+        if title and not _has_words(ch, fixtures):
             later = out[i + 1:]
             key = _key(title)
-            same = any(_key(o["title"]) == key and o["blocks"] for o in later)
+            same = any(_key(o["title"]) == key and _has_words(o, fixtures)
+                       for o in later)
             nxt = later[0] if later else None
             longer = bool(
-                nxt and nxt["blocks"] and _SECTION.match(title)
+                nxt and _has_words(nxt, fixtures) and _SECTION.match(title)
                 and len(_key(nxt["title"])) > len(key)
                 and _key(nxt["title"]).startswith(key))
             if same or longer:
