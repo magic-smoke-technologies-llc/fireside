@@ -90,6 +90,46 @@ def title_from(filename: str) -> str:
     return stem[:200]
 
 
+def _key(title: str) -> str:
+    return re.sub(r"\s+", " ", (title or "")).strip().casefold()
+
+
+_SECTION = re.compile(r"(?i)^(?:chapter|part|book)\b")
+
+
+def without_contents(out):
+    """Drop a heading that has nothing under it because the file repeats it.
+
+    A text dump can open with its own chapter list: the titles stand together
+    at the top, then the work starts and every title appears again over its own
+    prose. Read literally that is the book twice, the first copy blank, and the
+    shelf shows double chapters. Same shape one line at a time: a heading
+    broken over two lines ("Chapter 2", then "Chapter 2: Cold Water") leaves
+    the first one with nothing under it.
+
+    Only an empty chapter is ever dropped, and only when a chapter that does
+    have words carries the same title, or a longer one that begins with it.
+    Nothing a person wrote leaves the file: the words are never touched, and a
+    heading with no words after it is not something the player could read.
+    """
+    keep = []
+    for i, ch in enumerate(out):
+        title = ch["title"]
+        if not ch["blocks"] and title:
+            later = out[i + 1:]
+            key = _key(title)
+            same = any(_key(o["title"]) == key and o["blocks"] for o in later)
+            nxt = later[0] if later else None
+            longer = bool(
+                nxt and nxt["blocks"] and _SECTION.match(title)
+                and len(_key(nxt["title"])) > len(key)
+                and _key(nxt["title"]).startswith(key))
+            if same or longer:
+                continue
+        keep.append(ch)
+    return keep
+
+
 def extract(data: bytes, filename: str = "") -> dict:
     """A .txt -> a draft: title, identity, chapters of blocks, words.
 
@@ -127,6 +167,7 @@ def extract(data: bytes, filename: str = "") -> dict:
                   for i, p in enumerate(paras)]
         out.append({"title": ch["title"], "blocks": blocks,
                     "words": sum(len(p.split()) for p in paras)})
+    out = without_contents(out)
     if not out:
         raise textdecode.NotText("there is no text in this file")
 
