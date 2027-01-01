@@ -119,6 +119,47 @@ def _fixtures(out):
     return {t for t, n in seen.items() if n > 1 and len(t) <= FIXTURE_MAX}
 
 
+# A story page saved as text opens with the work's own record: "Rating: Mature",
+# "Tags: Harry Time Travels Back To The Past, Slash", "Words: 233,425". Those
+# lines are the page's fields, not the book's first paragraph, and a reader
+# that narrates them reads the metadata out loud.
+_META = re.compile(r"(?i)^([a-z][a-z0-9 /'&.-]{0,24}):\s*(.*)$")
+_META_KEYS = {
+    "rating", "warnings", "warning", "archive warning", "category",
+    "fandom", "fandoms", "relationships", "relationship", "characters",
+    "character", "tags", "additional tags", "language", "published",
+    "updated", "updated/completed", "words", "chapters", "comments",
+    "kudos", "bookmarks", "hits", "summary", "notes", "series",
+    "collections", "stats", "status", "completed",
+}
+
+
+def _is_card(ch) -> bool:
+    """Is this leading chapter the work's record rather than its opening?"""
+    if ch["title"]:
+        return False
+    keys = set()
+    for b in ch["blocks"]:
+        for line in (b.get("text") or "").split("\n"):
+            m = _META.match(line.strip())
+            if m and m.group(1).strip().casefold() in _META_KEYS:
+                keys.add(m.group(1).strip().casefold())
+    return len(keys) >= 3
+
+
+def without_card(out):
+    """Drop a leading metadata card: the work's record, not a chapter.
+
+    Counted, not guessed at: three different field names a story page writes,
+    standing before the first heading. A dedication, a title page or a part
+    divider does not carry a run of fields, so it stays where the reader can
+    see it.
+    """
+    if out and _is_card(out[0]):
+        return out[1:]
+    return out
+
+
 def _has_words(ch, fixtures) -> bool:
     """Is there anything in this chapter a narrator would read out?"""
     for b in ch["blocks"]:
@@ -204,7 +245,7 @@ def extract(data: bytes, filename: str = "") -> dict:
                   for i, p in enumerate(paras)]
         out.append({"title": ch["title"], "blocks": blocks,
                     "words": sum(len(p.split()) for p in paras)})
-    out = without_contents(out)
+    out = without_contents(without_card(out))
     if not out:
         raise textdecode.NotText("there is no text in this file")
 

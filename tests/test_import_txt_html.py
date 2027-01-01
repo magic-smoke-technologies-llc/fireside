@@ -232,6 +232,35 @@ class TestTxtChapters(unittest.TestCase):
         self.assertEqual([c["title"] for c in parsed["chapters"]],
                          ["", "Chapter 1"])
 
+    def test_the_works_own_record_at_the_top_is_not_a_chapter(self):
+        # Cat's file, 01-01: before the first heading the dump carries the
+        # story page's own record - rating, warnings, tags, words - which the
+        # player would read out loud. It is the work's card, not chapter one.
+        card = ("The Games They Play\nby Someone\n"
+                "https://archiveofourown.org/works/1\n\n"
+                "Rating: Mature\nWarnings: No Archive Warnings Apply\n"
+                "Tags: Time Travel, Slash\nWords: 233,425\nChapters: 55/55\n\n"
+                "Summary:\n\nThirty-four year old Harry travels back.\n\n")
+        parsed = txt_import.extract(
+            (card + "Chapter 1\n\nDown he went.\n").encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]], ["Chapter 1"])
+        self.assertEqual(parsed["chapters"][0]["words"], 3)
+
+    def test_two_fields_are_not_a_card_so_the_opening_stays(self):
+        # The control: the same leading position, but only two fields, which is
+        # a person writing "Rating: fair" and "Tags: none" as prose. Two is not
+        # a card, so nothing is dropped.
+        src = ("Rating: fair\nTags: none\n\nDown he went.\n\nChapter 1\n\nUp he came.\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]], ["", "Chapter 1"])
+
+    def test_a_dedication_before_the_first_heading_is_still_a_chapter(self):
+        # The other control: no field run at all, so the dedication is kept.
+        parsed = txt_import.extract(
+            b"For my mother, who read it first.\n\nChapter 1\n\nDown he went.\n",
+            "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]], ["", "Chapter 1"])
+
     def test_an_empty_file_is_refused_not_imported(self):
         with self.assertRaises(textdecode.NotText):
             txt_import.extract(b"   \n\n  \n", "empty.txt")
