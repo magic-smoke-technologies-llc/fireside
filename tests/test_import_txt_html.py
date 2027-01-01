@@ -189,6 +189,49 @@ class TestTxtChapters(unittest.TestCase):
                          ["Chapter 1", "Chapter 1"])
         self.assertEqual(len(parsed["chapters"]), 2)
 
+    def test_a_heading_that_stands_twice_per_chapter_does_not_double(self):
+        # Cat's file, 01-01, the shape the first fix missed: each chapter is
+        # announced as a heading with a rule under it, then the work's own
+        # title, then the heading again over the prose. The hollow copy holds
+        # two blocks, so "empty" as a count did not catch it, and the shelf
+        # read every chapter twice with the first copy holding the title only.
+        def block(n, prose):
+            return ("Chapter %d\n---------\n\nThe Games They Play\n\n"
+                    "Chapter %d\n\n%s\n\n" % (n, n, prose))
+        src = ("The Games They Play\nby Someone\n\n" + block(1, "Down he went.")
+               + block(2, "Back up he came."))
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["", "Chapter 1", "Chapter 2"])
+        self.assertEqual([c["words"] for c in parsed["chapters"]], [6, 3, 4])
+
+    def test_a_rule_under_a_heading_is_not_a_word(self):
+        # A rule drawn across the page is decoration, not something the player
+        # would ever read out, so a chapter made only of rules has no words.
+        parsed = txt_import.extract(
+            b"Chapter 1\n--------\n\nChapter 1\n\nDown he went.", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1"])
+
+    def test_a_real_one_word_chapter_survives_beside_a_rule(self):
+        # The control: rules and prose in the same chapter, nothing repeated,
+        # so both chapters stay and nothing is mistaken for decoration.
+        parsed = txt_import.extract(
+            b"Chapter 1\n--------\n\nDown he went.\n\n"
+            b"Chapter 2\n--------\n\nBack up he came.\n", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Chapter 2"])
+        self.assertEqual(parsed["words"], 9)  # two rules count as one word each
+
+    def test_a_title_page_with_nothing_to_repeat_is_kept(self):
+        # The control for the fixture rule: a line the file repeats is only a
+        # stamp when it does repeat. Standing once, it is the book's own title
+        # page and it stays where the reader can see it.
+        parsed = txt_import.extract(
+            b"The Games They Play\n\nChapter 1\n\nDown he went.\n", "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["", "Chapter 1"])
+
     def test_an_empty_file_is_refused_not_imported(self):
         with self.assertRaises(textdecode.NotText):
             txt_import.extract(b"   \n\n  \n", "empty.txt")
