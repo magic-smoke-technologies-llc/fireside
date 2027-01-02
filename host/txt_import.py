@@ -102,6 +102,23 @@ _RULE = re.compile(r"^[^\w]{3,}$")
 FIXTURE_MAX = 120
 
 
+_APOSTROPHE = str.maketrans("", "", "\'\u2019\u2018\"`")
+_DOUBLED = re.compile(r"(.)\1+")
+
+
+def _fx_key(text: str) -> str:
+    """A repeated line's identity, tolerant of the typos dumps really carry.
+
+    The same stamp is not always typed the same way twice: one of Cat's files
+    writes the work's title as "Willing" on every chapter but one, where it is
+    "Wiling", and that single chapter came back as a duplicate. Repeating a
+    letter and an apostrophe are the two differences that do not change which
+    line is meant, so they are the two this forgives.
+    """
+    t = _key(text).translate(_APOSTROPHE)
+    return _DOUBLED.sub(r"\1", t)
+
+
 def _fixtures(out):
     """Lines that stand in more than one chapter: a stamp, not writing.
 
@@ -113,10 +130,37 @@ def _fixtures(out):
     """
     seen = {}
     for ch in out:
-        for text in {_key(b.get("text")) for b in ch["blocks"]}:
+        for text in {_fx_key(b.get("text")) for b in ch["blocks"]}:
             if text:
                 seen[text] = seen.get(text, 0) + 1
     return {t for t, n in seen.items() if n > 1 and len(t) <= FIXTURE_MAX}
+
+
+# AO3 writes the chapter's blurb above its prose: "Chapter summary:" and a
+# line or two about what happens. That is the page's field, not the chapter, so
+# a copy of a chapter holding nothing but rules, the blurb and the work's title
+# repeated over it has no words of its own.
+_SUMMARY = re.compile(r"(?i)^\s*(?:chapter\s+)?summary\s*:")
+
+
+def _is_summary(text: str) -> bool:
+    return bool(_SUMMARY.match((text or "").lstrip()))
+
+
+def _extends(short: str, long: str) -> bool:
+    """Is one heading the other with more on the same title?
+
+    "Chapter 2" and "Chapter 2: Cold Water" are one chapter announced twice:
+    the dump writes the full title over the blurb and the bare number over the
+    prose. The boundary matters, or "Chapter 2" would swallow "Chapter 20".
+    """
+    if not short or not long or short == long:
+        return False
+    if len(short) > len(long):
+        short, long = long, short
+    if not long.startswith(short):
+        return False
+    return not long[len(short)].isalnum()
 
 
 # A story page saved as text opens with the work's own record: "Rating: Mature",
@@ -164,10 +208,79 @@ def _has_words(ch, fixtures) -> bool:
     """Is there anything in this chapter a narrator would read out?"""
     for b in ch["blocks"]:
         t = (b.get("text") or "").strip()
-        if not t or _RULE.match(t) or _key(t) in fixtures:
+        if not t or _RULE.match(t) or _fx_key(t) in fixtures or _is_summary(t):
             continue
         return True
     return False
+
+
+# A chapter's announcement is a heading, a rule, sometimes the blurb, and the
+# work's title dropped in over it. It never runs to a chapter's length, so a
+# copy bounded by this is an announcement even when it carries a sentence or
+# two; longer than this, a chapter that starts with a rule is a real chapter.
+ANNOUNCE_MAX_WORDS = 200
+
+
+def _carryable(blocks, fixtures):
+    """What an announcement holds that is not the announcement itself.
+
+    A rule, the work's title stamped over every chapter, the blurb, and any
+    line that is itself a heading are the announcement. Anything else - an
+    end note, a dedication, a line the author put between the heading and the
+    prose - is written material and travels to the chapter it belongs to.
+    """
+    out = []
+    for b in blocks:
+        t = (b.get("text") or "").strip()
+        if not t or _RULE.match(t) or _fx_key(t) in fixtures or _is_summary(t):
+            continue
+        if heading_of(t) is not None:
+            continue
+        out.append({"id": b.get("id", ""), "text": b.get("text")})
+    return out
+
+
+def _named_after_numbered(title: str, other: str) -> bool:
+    """"Chapter 46" then "Epilogue": the number announced, the name written.
+
+    A dump announces the chapter by number and then gives the section its own
+    title, so the last chapter of the file reads `Chapter 46`, a rule, the
+    work title, `Chapter 46` again, then `Epilogue`. Counting the section
+    under its name is what AO3 does, so the announcement belongs to it.
+    """
+    return bool(_SECTION.match(title or "") and _NAMED.match(other or ""))
+
+
+def _owner(out, i, fixtures):
+    """Index of the chapter an announcement at i belongs to, or None.
+
+    The owner is the next chapter that has words in it and whose title is the
+    same section: the same title, a longer form of it ("Chapter 2" over the
+    prose for "Chapter 2: Cold Water" over the blurb), or the name a numbered
+    chapter turned out to have.
+    """
+    key = _key(out[i]["title"])
+    for j in range(i + 1, len(out)):
+        other = out[j]
+        if not _has_words(other, fixtures):
+            continue
+        okey = _key(other["title"])
+        if (okey == key or _extends(key, okey)
+                or _named_after_numbered(out[i]["title"], other["title"])):
+            return j
+    return None
+
+
+def _is_announcement(ch, fixtures) -> bool:
+    """Is this chapter a second announcement of one the file states again?"""
+    blocks = ch["blocks"]
+    if not blocks:
+        return True                       # nothing under a heading at all
+    if ch.get("words", 0) > ANNOUNCE_MAX_WORDS:
+        return False                      # too long to be an announcement
+    if _RULE.match((blocks[0].get("text") or "").strip()):
+        return True                       # a rule straight under the heading
+    return not _has_words(ch, fixtures)    # nothing but stamps and blurb
 
 
 def without_contents(out):
@@ -179,31 +292,40 @@ def without_contents(out):
     shelf shows every chapter two times over. Same shape one line at a time: a
     heading broken over two lines ("Chapter 2", then "Chapter 2: Cold Water")
     leaves the first one with nothing under it. Same shape once per chapter:
-    the heading, a rule, and the work's title standing alone before the heading
-    is written again over the prose.
+    the heading, a rule, the work's title and the chapter's blurb standing
+    alone before the heading is written again over the prose - and, in Cat's
+    files of 01-02, that copy sometimes also holds the author's note.
 
-    A chapter is dropped only when it holds no words at all - every block is a
-    rule or a line the file repeats - and a chapter that does have words
-    carries the same title, or a longer one that begins with it. Nothing a
-    person wrote leaves the file: the words of the book are never touched, and
-    what goes is a copy of a heading with nothing under it.
+    A chapter is dropped only when the file states that section again later
+    over prose, and the copy holds nothing worth keeping: it is empty, it is
+    nothing but rules, stamps and blurb, or it starts with a rule and runs
+    shorter than any chapter does. Whatever the copy holds that is written
+    material travels to the chapter it belongs to, so nothing written leaves
+    the file and no chapter boundary survives without its words.
     """
     fixtures = _fixtures(out)
+    drop = set()
+    carry = {}
+    for i, ch in enumerate(out):
+        if not ch["title"]:
+            continue
+        j = _owner(out, i, fixtures)
+        if j is None or not _is_announcement(ch, fixtures):
+            continue
+        drop.add(i)
+        blocks = _carryable(ch["blocks"], fixtures)
+        if blocks:
+            carry.setdefault(j, []).extend(blocks)
     keep = []
     for i, ch in enumerate(out):
-        title = ch["title"]
-        if title and not _has_words(ch, fixtures):
-            later = out[i + 1:]
-            key = _key(title)
-            same = any(_key(o["title"]) == key and _has_words(o, fixtures)
-                       for o in later)
-            nxt = later[0] if later else None
-            longer = bool(
-                nxt and _has_words(nxt, fixtures) and _SECTION.match(title)
-                and len(_key(nxt["title"])) > len(key)
-                and _key(nxt["title"]).startswith(key))
-            if same or longer:
-                continue
+        if i in drop:
+            continue
+        extra = carry.get(i)
+        if extra:
+            blocks = extra + ch["blocks"]
+            ch = {"title": ch["title"], "blocks": blocks,
+                  "words": sum(len((b.get("text") or "").split())
+                               for b in blocks)}
         keep.append(ch)
     return keep
 

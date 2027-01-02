@@ -205,6 +205,81 @@ class TestTxtChapters(unittest.TestCase):
                          ["", "Chapter 1", "Chapter 2"])
         self.assertEqual([c["words"] for c in parsed["chapters"]], [6, 3, 4])
 
+    def test_a_chapter_summary_between_the_two_headings_does_not_double(self):
+        # Cat's "The Vow And Its Consequences", 01-02. Each chapter is
+        # announced by a heading with a rule under it, then the blurb she
+        # wrote for it, then the work's title, then the heading again over the
+        # prose. The blurb is a page field, not story: the first copy holds no
+        # chapter, and counting its words kept every chapter doubled.
+        def announcement(n, blurb=""):
+            return ("Chapter %d\n---------\n\n%sThe Vow And Its Consequences\n\n"
+                    % (n, blurb))
+        src = ("The Vow And Its Consequences\nby Someone\nRating: Teen\nWarnings: None\nWords: 12\n\n"
+               + announcement(1) + "Chapter 1\n\nDudley's Demands\n\nDown he went.\n\n"
+               + announcement(2, "Chapter summary:\nThe Dursleys take a holiday.\n\n")
+               + "Chapter 2\n\nCokeworth\n\nBack up he came.\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Chapter 2"])
+        self.assertEqual([len(c["blocks"]) for c in parsed["chapters"]], [2, 2])
+        self.assertFalse(any("The Dursleys take a holiday" in b["text"]
+                             for c in parsed["chapters"] for b in c["blocks"]))
+
+    def test_an_end_note_in_an_announcement_travels_to_its_chapter(self):
+        # Cat's "Willing", 01-02, chapter 94: the second announcement of a
+        # chapter carries the warning she wrote about what that chapter holds.
+        # The duplicate chapter goes; the note's words go where they belong,
+        # at the top of the chapter they warn about. Nothing written is lost.
+        note = ("I am aware that people don't like reading about that, "
+                "so this is a warning that it happens in this chapter.")
+        src = ("Willing\nby Someone\nRating: Mature\nWarnings: None\nWords: 12\n\n"
+               "Chapter 1\n----------\n\nWilling\n\nChapter 1\n\nThe start.\n\n"
+               "Chapter 2\n----------\n\nWilling\n\n" + note + "\n\n"
+               "Chapter 2\n\nThe middle.\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Chapter 2"])
+        self.assertEqual(parsed["chapters"][1]["blocks"][0]["text"], note)
+        self.assertIn(note, " ".join(b["text"] for c in parsed["chapters"]
+                                     for b in c["blocks"]))
+
+    def test_a_stamp_mistyped_once_is_still_the_same_stamp(self):
+        # In the same file one chapter's stamp is typed "Wiling" where every
+        # other says "Willing", and that chapter came back doubled on its own.
+        # A repeated letter is not a different line.
+        src = ("Willing\nby Someone\nRating: Mature\nWarnings: None\nWords: 12\n\n"
+               "Chapter 1\n----------\n\nWilling\n\nChapter 1\n\nThe start.\n\n"
+               "Chapter 2\n----------\n\nWiling\n\nChapter 2\n\nThe middle.\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Chapter 2"])
+        self.assertEqual(parsed["chapters"][1]["blocks"][0]["text"], "The middle.")
+
+    def test_a_numbered_chapter_named_at_last_is_one_chapter(self):
+        # The same file ends: chapter 45, then `Chapter 46` announced twice,
+        # then `Epilogue` over the prose. AO3 counts the epilogue as chapter
+        # 46, so both announcements are the epilogue's and neither is a
+        # chapter of its own.
+        src = ("The Vow\nby Someone\nRating: Teen\nWarnings: None\nWords: 12\n\n"
+               "Chapter 1\n---------\n\nThe Vow\n\nChapter 1\n\nDown he went.\n\n"
+               "Chapter 2\n---------\n\nThe Vow\n\nChapter 2\n\nEpilogue\n\n"
+               "And they lived.\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual([c["title"] for c in parsed["chapters"]],
+                         ["Chapter 1", "Epilogue"])
+        self.assertEqual(parsed["chapters"][1]["blocks"][0]["text"], "And they lived.")
+
+    def test_a_long_chapter_that_starts_with_a_rule_is_not_an_announcement(self):
+        # The control for the rule-led test: an announcement never runs to a
+        # chapter's length, so a chapter of real prose that happens to open
+        # with a rule keeps its own place even when a later chapter is titled
+        # the same.
+        prose = " ".join(["word"] * 260)
+        src = ("Chapter 1\n--------\n\n" + prose + "\n\n"
+               "Chapter 1\n--------\n\n" + prose + "\n")
+        parsed = txt_import.extract(src.encode(), "x.txt")
+        self.assertEqual(len(parsed["chapters"]), 2)
+
     def test_a_rule_under_a_heading_is_not_a_word(self):
         # A rule drawn across the page is decoration, not something the player
         # would ever read out, so a chapter made only of rules has no words.
